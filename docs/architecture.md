@@ -117,7 +117,7 @@ That protects long recordings and prevents stale coordinates from creating empty
 
 ### VAD coordinate offset
 
-During pre-warmed listening, the recorder captures audio while ignoring VAD decisions. When it becomes live, it resets Silero and records an offset equal to the current absolute frame position. Later `start` and `end` events are translated into recorder coordinates by adding that offset once.
+In standby, the recorder discards input before it reaches the ring buffer or Silero. The activation signal starts the idle timer and enables capture.
 
 The max-duration path already operates in absolute ring-buffer coordinates and therefore uses `ring.end_sample` directly.
 
@@ -203,10 +203,17 @@ Stdout is reserved for the transcript so an agent can consume it directly. Diagn
 
 ### Speak and auto-listen
 
-With `TALK_AUTO_LISTEN=1`, `talk.sh speak` uses a pre-record path:
+With `TALK_AUTO_LISTEN=1`, `talk.sh speak` finishes synthesizing and playing the
+reply before opening the microphone. This is the default (`TALK_PRE_RECORD=0`)
+because opening a Bluetooth headset microphone during playback can switch its
+output from high-quality A2DP to the hands-free profile. Recorder startup adds a
+short delay after playback. Barge-in stays disabled by default.
+
+For a separate microphone or hardware that supports simultaneous high-quality
+playback and capture, `TALK_PRE_RECORD=1` enables the previous pre-record path:
 
 1. Ask `tts.sh` to synthesize without playing and return a WAV path.
-2. Start the recorder with a long ignore window so model loading and microphone opening overlap playback.
+2. Start the recorder in standby and wait for its input stream to become active.
 3. Play the generated reply.
 4. Play the ready beep.
 5. Send `SIGUSR1` to activate the recorder immediately on Unix platforms that support it.
@@ -221,17 +228,11 @@ recorder preload ────────┼──► playback ─► beep ─�
                          └──────────────────────────────────┘
 ```
 
-A ready-delay remains as a safety fallback if signal activation is unavailable.
+If standby initialization fails, Talk closes the recorder, plays the generated reply once and retries capture in sequential mode. A failed retry stops the command without a ready cue.
 
 ### Session termination
 
-The agent must interpret empty stdout from `speak` as a clean end-of-session signal. Empty output can result from:
-
-- idle timeout
-- a configured spoken stop phrase
-- no completed utterance
-
-The agent must not automatically call `listen` again after that signal.
+On Unix, say a complete stop command such as `stop talk`. The agent receives `__TALK_STOP__` and should end the loop. Matching ignores case, surrounding punctuation and extra whitespace. Silence retries capture. Recorder errors return a nonzero status.
 
 ### Barge-in
 
@@ -389,7 +390,7 @@ export VAD_MIN_SILENCE_MS=700
 |---|---|
 | No microphone | recorder emits an error and exits non-zero |
 | Explicit microphone query has no match | selection fails instead of choosing another device |
-| Idle without speech | recorder emits `idle_timeout`; talk loop returns empty stdout |
+| Idle without speech | recorder emits `idle_timeout` and Talk retries capture |
 | Tiny VAD event | event is discarded and VAD/sample state is reset |
 | STT HTTP error | orchestrator reports failure and does not fabricate text |
 | Primary TTS failure | dispatcher follows the selected engine's explicit fallback chain |

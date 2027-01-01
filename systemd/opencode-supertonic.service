@@ -4,15 +4,14 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=%h/.config/opencode/supertonic-tts/.venv/bin/python -m uvicorn api.src.main:app \
-    --host 0.0.0.0 --port 8766 --app-dir %h/.config/opencode/supertonic-tts/py
-WorkingDirectory=%h/.config/opencode/supertonic-tts/py
+ExecStart=%h/.config/opencode/supertonic-tts/.venv/bin/python -m uvicorn local_voicemode_server:create_app --factory \
+    --host 127.0.0.1 --port 8766 --app-dir %h/.config/opencode/supertonic-tts
+WorkingDirectory=%h/.config/opencode/supertonic-tts
 Restart=always
 RestartSec=5
-Environment=ONNX_DIR=%h/.config/opencode/supertonic-tts/assets
-Environment=VOICE_STYLES_DIR=%h/.config/opencode/supertonic-tts/assets
-Environment=USE_GPU=false
-Environment=LOG_LEVEL=INFO
+Environment=SUPERTONIC_MODEL_DIR=%h/.config/opencode/supertonic-tts/assets/supertonic-3
+Environment=SUPERTONIC_ORT_BACKEND=cpu
+Environment=ORT_DISABLE_TELEMETRY=1
 StandardOutput=append:%h/.config/opencode/supertonic.log
 StandardError=append:%h/.config/opencode/supertonic.log
 

@@ -22,7 +22,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install test dependencies
-        run: python -m pip install --disable-pip-version-check numpy pytest
+        run: python -m pip install --disable-pip-version-check -r requirements-test.txt
 
       - name: Compile Python sources
         run: |
@@ -66,3 +66,7 @@ jobs:
             }
           }
           if ($failed) { exit 1 }
+
+      - name: Verify offline and opt-in Windows speech routing
+        shell: powershell
+        run: .\tests\test_windows_routing.ps1

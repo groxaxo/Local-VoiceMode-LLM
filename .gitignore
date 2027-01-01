@@ -26,6 +26,11 @@ venv_*/
 .DS_Store
 *.icloud
 
+# Local provider settings
+.env
+.env.*
+!.env.example
+
 # Audio artifacts
 *.wav
 *.mp3

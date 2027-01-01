@@ -39,6 +39,7 @@ install_parakeet() {
 <key>ProgramArguments</key><array><string>${PARAKEET_VENV}/bin/python</string><string>${PARAKEET_DIR}/server.py</string></array>
 <key>EnvironmentVariables</key><dict>
 <key>HOME</key><string>${HOME}</string><key>PATH</key><string>${PARAKEET_VENV}/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+<key>PARAKEET_HOST</key><string>127.0.0.1</string>
 <key>PARAKEET_PORT</key><string>${PARAKEET_PORT}</string><key>PARAKEET_USE_GPU</key><string>${USE_GPU}</string>
 <key>PARAKEET_DEFAULT_MODEL</key><string>parakeet-tdt-0.6b-v3</string></dict>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>WorkingDirectory</key><string>${PARAKEET_DIR}</string>

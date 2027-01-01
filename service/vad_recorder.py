@@ -18,12 +18,16 @@ import threading
 import time
 import wave
 from pathlib import Path
-from typing import Deque
+from typing import TYPE_CHECKING, Deque
 
 import numpy as np
-import sounddevice as sd
 import torch
 from silero_vad import VADIterator, load_silero_vad
+
+# Importing sounddevice connects to the desktop audio server. Keep the
+# installer's model check usable in headless SSH and systemd sessions.
+if TYPE_CHECKING:
+    import sounddevice as sd
 
 FRAME_SIZE = 512
 SAMPLE_RATE = 16_000
@@ -118,6 +122,8 @@ def unique_output_path(output_dir: str, output_file: str) -> str:
 
 
 def list_devices() -> None:
+    import sounddevice as sd
+
     for index, device in enumerate(sd.query_devices()):
         if device["max_input_channels"] > 0:
             print(
@@ -129,6 +135,8 @@ def list_devices() -> None:
 
 
 def find_mic(query: str | None = None) -> int | None:
+    import sounddevice as sd
+
     devices = sd.query_devices()
     blocked = ("nomachine", "virtualbox", "vmware", "virtual audio", "vb-audio")
 
@@ -199,7 +207,7 @@ class VADRecorder:
 
     def load_vad(self) -> None:
         self.vad = VADIterator(
-            load_silero_vad(),
+            load_silero_vad(onnx=True),
             threshold=self.args.vad_threshold,
             sampling_rate=SAMPLE_RATE,
             min_silence_duration_ms=self.args.min_silence_ms,
@@ -295,6 +303,8 @@ class VADRecorder:
     def audio_callback(self, indata, frames, time_info, status) -> None:
         del frames, time_info
         if self._stop_event.is_set():
+            import sounddevice as sd
+
             raise sd.CallbackStop()
         if status and self.args.debug:
             print(f"[vad] status: {status}", file=sys.stderr)
@@ -309,7 +319,12 @@ class VADRecorder:
         self._heard_speech = False
         self._activated = True
 
+    def _request_stop(self, *_args: object) -> None:
+        self._stop_event.set()
+
     def run(self) -> None:
+        import sounddevice as sd
+
         device = self.args.mic_device
         if device is None:
             device = find_mic(self.args.mic_query)
@@ -327,7 +342,17 @@ class VADRecorder:
                 emit_json("error", message="Signal-based microphone activation is unavailable")
                 raise SystemExit(1)
 
+        try:
+            signal.signal(signal.SIGTERM, self._request_stop)
+        except (ValueError, OSError):
+            pass
+
         self.load_vad()
+        if self._stop_event.is_set():
+            return
+        if self.args.ready_delay_ms > 0 and not self._activated:
+            # Stream startup may block; keep VAD paused until capture is ready.
+            self._ignore_until = float("inf")
         self.stream = sd.InputStream(
             device=device,
             channels=1,
@@ -336,16 +361,25 @@ class VADRecorder:
             callback=self.audio_callback,
             dtype=np.float32,
         )
-        if not self._activated:
-            self._listen_start = time.time()
-            if self.args.ready_delay_ms > 0:
+        try:
+            self.stream.start()
+            if self._stop_event.is_set():
+                return
+            if not self.stream.active:
+                raise RuntimeError("Microphone input stream failed to start")
+            if not self._activated:
+                self._listen_start = time.time()
                 self._ignore_until = self._listen_start + self.args.ready_delay_ms / 1000
-        with self.stream:
             emit_json("listening")
             while not self._stop_event.is_set():
                 sd.sleep(100)
+                if not self._stop_event.is_set() and not self.stream.active:
+                    raise RuntimeError("Microphone input stream stopped unexpectedly")
                 if self._check_idle_timeout():
                     self._stop_event.set()
+        finally:
+            # Stream.start() can fail after construction has opened the device.
+            self.stream.close()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -385,6 +419,8 @@ def main() -> None:
             print("No suitable input device found")
             return
         try:
+            import sounddevice as sd
+
             info = sd.query_devices(index)
             print(
                 f"[{index}] {info.get('name', '?')}  "
@@ -396,7 +432,11 @@ def main() -> None:
         return
     if args.continuous:
         args.oneshot = False
-    VADRecorder(args).run()
+    try:
+        VADRecorder(args).run()
+    except Exception as error:
+        emit_json("error", message=str(error))
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

@@ -27,7 +27,16 @@ Local VoiceMode LLM is a cross-platform speech layer for Claude Code, OpenCode, 
 
 Your accelerator remains available for Ollama, vLLM, SGLang, MLX, or another model server.
 
-## xAI never receives an untagged sentence
+CPU is the default even on NVIDIA hosts. Native CUDA requires `./setup.sh --gpu`.
+For container inference, use [`Dockerfile.cpu`](Dockerfile.cpu) or explicitly select
+[`Dockerfile.gpu`](Dockerfile.gpu). Both provide `supertonic` and `parakeet` targets;
+see the [CPU/GPU Docker commands](docs/DOCKER.md#cpu-and-optional-gpu-inference).
+
+No API key is required for local speech. The built-in clients use local Supertonic by default, even when an xAI key is present. Choose a hosted engine explicitly or set `TTS_ALLOW_XAI_FALLBACK=1` with an xAI key to allow sending reply text to xAI after local synthesis fails. Custom endpoints and `TTS_SH` overrides control their own routing.
+
+Audio archives are off by default. On Unix, set `TALK_AUDIO_ARCHIVE=1` before starting a conversation to keep local microphone and playback clips under `~/.talk-audio` with FFmpeg.
+
+## Optional xAI speech
 
 Every xAI request made by the Unix runtime must prove that every segmented sentence has at least one valid xAI speech tag:
 
@@ -62,7 +71,7 @@ See [Mandatory xAI sentence tagging](docs/xai-sentence-tagging.md).
 - Real VAD-driven microphone turns—no simulated transcript or fake playback.
 - Local Parakeet transcription through an OpenAI-compatible endpoint.
 - Local Supertonic speech by default, with optional Qwen3-TTS, NeuTTS, Inflect, Inworld, OpenAI-compatible, xAI, and IndexTTS paths.
-- Automatic listen-after-speak, stop phrases, idle termination, device selection, and optional barge-in.
+- Automatic listen-after-speak, stop phrases, configurable silence detection, device selection, and optional barge-in.
 - Shared agent skill for Claude Code, OpenCode, OpenClaw, Hermes, and Codex.
 - Optional Ollama conversation loop and browser dashboard.
 - Optional AI Sentence Tagger / AI Voice Studio bridge for the verified 26-voice xAI and 30-voice Gemini catalogs.
@@ -246,7 +255,7 @@ Subsequent turns:
 transcript="$(talk.sh speak 'Assistant reply')"
 ```
 
-With `TALK_AUTO_LISTEN=1`, `speak` synthesizes and plays the reply, emits the ready cue, records the next turn, transcribes it, and prints the next transcript to stdout. Empty stdout is the clean session-end signal.
+With `TALK_AUTO_LISTEN=1`, `speak` synthesizes and plays the reply, emits the ready cue, records the next turn, transcribes it, and prints the next transcript to stdout. On Unix a spoken stop phrase returns `__TALK_STOP__`. Silence and failed captures are retried.
 
 Do not call `listen` again after `speak`; that opens a duplicate recording cycle.
 
@@ -267,6 +276,7 @@ The canonical agent contract is [`skill/SKILL.md`](skill/SKILL.md).
 | Path | Location | Selection |
 |---|---|---|
 | Supertonic 3 | public ONNX CPU (CUDA opt-in) | `TTS_ENGINE=supertonic` |
+| Libra Nina | separately installed loopback server on port 18892 | `TTS_ENGINE=libra` |
 | Supertonic 2 | local ONNX, `:8880` | `TTS_ENGINE=supertonic` plus alternate URL |
 | Qwen3-TTS | local MLX service | `TTS_ENGINE=qwen` or `qwen-lazy` |
 | NeuTTS | local GGUF service | `TTS_ENGINE=neutts` |
@@ -348,7 +358,7 @@ Important variables:
 
 | Variable | Purpose |
 |---|---|
-| `STT_ENGINE` | Unix STT route: `local` or `remote` |
+| `STT_ENGINE` | Unix STT route, `local` by default, with `remote` and `xai` available |
 | `STT_URL` / `STT_MODEL` | Local transcription endpoint and model |
 | `TTS_ENGINE` | Primary backend selection through the safety wrapper |
 | `TTS_SH` | Unix implementation override for the companion bridge |
@@ -359,7 +369,7 @@ Important variables:
 | `VAD_MIN_SILENCE_MS` | Silence required to close a turn |
 | `MIC_QUERY` | Input-device name substring |
 | `TALK_AUTO_LISTEN` | Reopen the microphone after playback |
-| `TALK_PRE_RECORD` | Prepare the microphone before playback for an immediate handoff. Set to `0` if opening a Bluetooth headset mic affects playback. |
+| `TALK_PRE_RECORD` | Default `0` finishes playback before opening the mic. Set to `1` to prepare the mic before playback and activate it after the cue. |
 | `TALK_BARGE_IN` | Interrupt playback when speech is detected |
 | `TALK_STOP_PHRASES` | Pipe-separated commands that match the complete transcribed utterance |
 
@@ -368,11 +378,13 @@ Start from [`.env.example`](.env.example).
 ## Validation
 
 ```bash
+python -m pip install -r requirements-test.txt
 python -m compileall -q service frontend tests integrations
 python -m pytest -q
-bash -n service/talk.sh service/tts.sh service/tts_backends.sh
-bash -n integrations/ai-sentence-tagger/tts-provider.sh
+git ls-files -z -- '*.sh' | xargs -0 -n1 bash -n
+bash tests/test_setup_static.sh
 docker compose config
+# The audio profile requires the .env file described in the Docker setup above.
 docker compose -f docker-compose.yml -f docker-compose.audio.yml --profile audio config
 ```
 
@@ -406,7 +418,7 @@ Physical microphone, speaker, model downloads, service managers, and paid-provid
 
 ## License
 
-MIT
+[MIT](LICENSE) covers the project code. Third-party models and dependencies retain their own licenses.
 
 ## Optional Apple Silicon MLX STT
 
@@ -423,3 +435,16 @@ alias. They measured 1.16 GiB peak active GPU allocations and about 1.55 GiB
 including sampled allocator cache on the M5 in the 4–300 second tests. See
 [installation, measured memory and native acceptance](docs/macos-mlx-stt.md).
 These are STT options; Supertonic continues to use public ONNX TTS.
+
+### Optional local Bark and Libra profile
+
+On Apple Silicon, select Bark during interactive setup or use `./setup.sh --stt-backend=bark-mlx`. Leave off `--cpu` when requesting Apple GPU transcription. Speech synthesis remains on Supertonic CPU unless you choose another engine.
+
+If a local Libra service is already running at `http://127.0.0.1:18892/v1/audio/speech`, try the following after setup.
+
+```bash
+STT_MODEL=bark-pro-mlx8 TTS_ENGINE=libra LIBRA_TTS_VOICE=nina \
+  ~/.config/opencode/skills/talk/talk.sh speak "Hello, how can I help?"
+```
+
+The optional client requests a buffered WAV from the local service. It sends no provider credentials and stops if the service is unavailable. The installer does not install Libra or start its server.

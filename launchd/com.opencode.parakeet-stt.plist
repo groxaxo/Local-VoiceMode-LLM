@@ -14,6 +14,7 @@
   <dict>
     <key>HOME</key><string>HOME_PLACEHOLDER</string>
     <key>PATH</key><string>HOME_PLACEHOLDER/.config/opencode/parakeet-stt/.venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>PARAKEET_HOST</key><string>127.0.0.1</string>
     <key>PARAKEET_PORT</key><string>5093</string>
     <key>PARAKEET_USE_GPU</key><string>false</string>
     <key>PARAKEET_DEFAULT_MODEL</key><string>parakeet-tdt-0.6b-v3</string>

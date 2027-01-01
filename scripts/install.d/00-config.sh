@@ -36,7 +36,8 @@ UNINSTALL=false
 DOCTOR_ONLY=false
 CHECK_INSTALL=false
 STT_BACKEND=onnx
-ACCEL_CHOICE=auto
+# An explicit --cpu also excludes Apple GPU STT. Default ONNX runs on CPU.
+ACCEL_CHOICE=default
 SUPERTONIC_BACKEND_CHOICE=auto
 INTEGRATE_CLAUDECODE=true
 INTEGRATE_OPENCODE=true
@@ -68,8 +69,10 @@ Installs or repairs the local voice stack and verifies it end to end.
   --no-integrations      Do not install agent skills
   -h, --help             Show this help
 
+CPU is the default on every host. NVIDIA CUDA requires --gpu on Linux.
 Apple Silicon uses public Supertonic ONNX CPU; MLX TTS is unavailable.
 Optional MLX speech recognition: --stt-backend=parakeet-mlx or bark-mlx.
+
 USAGE
 }
 

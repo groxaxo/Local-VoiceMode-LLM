@@ -18,7 +18,12 @@ SKIP_SCHEMES = (
 
 
 def markdown_files() -> list[Path]:
-    return sorted(path for path in ROOT.rglob("*.md") if ".git" not in path.parts)
+    # Generated cache READMEs and installed dependency docs vary by environment.
+    excluded = {".git", ".pytest_cache", ".venv", "venv"}
+    return sorted(
+        path for path in ROOT.rglob("*.md")
+        if excluded.isdisjoint(path.relative_to(ROOT).parts)
+    )
 
 
 @pytest.mark.parametrize("document", markdown_files(), ids=lambda path: str(path.relative_to(ROOT)))

@@ -20,6 +20,17 @@ if [[ "$ACCEL" == cpu ]]; then
 fi
 pip_install "$VENV_DIR/bin/python" silero-vad sounddevice onnxruntime torch torchaudio numpy
 validate_imports "$VENV_DIR/bin/python" "Voice core" numpy onnxruntime torch silero_vad
+# Import checks alone miss incompatible model loaders. Exercise the real
+# recorder with a silent frame without opening any audio device.
+"$VENV_DIR/bin/python" - "$REPO_DIR/service" <<'VADPY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import vad_recorder as vad
+recorder = vad.VADRecorder(vad.build_parser().parse_args([]))
+recorder.load_vad()
+recorder.process_frame(vad.np.zeros(vad.FRAME_SIZE, dtype=vad.np.float32))
+VADPY
+ok "Silero VAD processed a test frame on CPU"
 if [[ "$VENV_ONLY" == true ]]; then ok "Voice venv setup completed"; exit 0; fi
 
 install_parakeet
@@ -28,6 +39,9 @@ install_supertonic
 info "── Installing voice skill files ──"
 mkdir -p "$SKILL_DIR"
 for file in \
+  gemini_tts.py \
+  lang_detect.py \
+  inworld_steer.sh \
   vad_recorder.py \
   talk.sh \
   tts.sh \
@@ -45,7 +59,9 @@ for client in tts.sh tts_backends.sh; do
   sed -E -i.bak "s#SUPERTONIC_URL:=http://127\\.0\\.0\\.1:[0-9]+#SUPERTONIC_URL:=http://127.0.0.1:${SUPERTONIC_PORT}#" "$SKILL_DIR/$client"
   rm -f "$SKILL_DIR/$client.bak"
 done
-for file in tts.sh tts_backends.sh xai_sentence_tagger.py tts_lang.sh; do
+sed -E -i.bak "s#STT_URL:=http://127\.0\.0\.1:[0-9]+/#STT_URL:=http://127.0.0.1:${PARAKEET_PORT}/#" "$SKILL_DIR/talk.sh"
+rm -f "$SKILL_DIR/talk.sh.bak"
+for file in tts.sh tts_backends.sh xai_sentence_tagger.py tts_lang.sh gemini_tts.py lang_detect.py inworld_steer.sh; do
   cp "$SKILL_DIR/$file" "$CONFIG_DIR/$file"
 done
 chmod +x \

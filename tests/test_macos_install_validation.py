@@ -79,8 +79,12 @@ def test_check_install_refuses_occupied_port_before_installing(tmp_path):
 
 
 def test_check_install_rejects_duplicate_selected_ports(tmp_path):
-    result = shell(tmp_path, "preflight_check_ports", options=("--check-install",),
-                   PARAKEET_PORT="25093", SUPERTONIC_PORT="25093")
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = str(listener.getsockname()[1])
+        result = shell(tmp_path, "preflight_check_ports", options=("--check-install",),
+                       PARAKEET_PORT=port, SUPERTONIC_PORT=port)
     assert result.returncode != 0
     assert "duplicate check-install port" in result.stderr
 

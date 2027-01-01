@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-[[ "$SKIP_PARAKEET" == true ]] || wait_for_probe "Parakeet STT" 180 stt_probe_once "$CONFIG_DIR/parakeet-stt.log"
+[[ "$SKIP_PARAKEET" == true ]] || wait_for_probe "Parakeet STT" 900 stt_probe_once "$CONFIG_DIR/parakeet-stt.log"
 
 if [[ "$SKIP_PARAKEET" == false && "$STT_BACKEND" != onnx ]]; then
   curl -fsS --max-time 8 "http://127.0.0.1:${PARAKEET_PORT}/health" | python3 -c '

@@ -1,0 +1,7 @@
+# CI and local tests use the same public SDK revision as the installer.
+pytest>=8,<10
+numpy
+fastapi>=0.115
+httpx
+python-multipart
+supertonic @ git+https://github.com/supertone-oss-archive/supertonic-py.git@df0f9686dac7fbbde391b759e2ee5286a3737622

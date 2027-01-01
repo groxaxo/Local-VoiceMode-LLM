@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Equivalent of talk.sh for Windows. Drives VAD -> Parakeet STT -> Supertonic TTS
-    in a pipelined voice conversation loop. All inference is local/CPU-only.
+    in a pipelined voice conversation loop. Local CPU inference is the default. Hosted speech requires opt-in.
 
 .PARAMETER Command
     listen  - record one utterance, transcribe, print text
@@ -210,10 +210,11 @@ function Invoke-TTS {
         } catch {
             Write-Host "[tts] Supertonic failed: $($_.Exception.Message)" -ForegroundColor Yellow
         }
-        Write-Host "[tts] Supertonic returned no audio, trying xAI..." -ForegroundColor Yellow
+        Write-Host "[tts] Supertonic returned no audio." -ForegroundColor Yellow
     }
 
-    if ($env:XAI_API_KEY) {
+    $allowFallback = ($TtsEngine -in @("supertonic", "coreml-tts")) -and ($env:TTS_ALLOW_XAI_FALLBACK -eq "1")
+    if (($TtsEngine -eq "xai" -or $allowFallback) -and $env:XAI_API_KEY) {
         $body = (@{ text = $Text; voice_id = $XaiTtsVoice; language = $Lang } | ConvertTo-Json -Compress)
         $httpCode = & curl.exe -sS -m 60 `
             -o $outputWav -w '%{http_code}' `

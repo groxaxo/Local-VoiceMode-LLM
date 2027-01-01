@@ -12,13 +12,13 @@ Remote providers and companion services are optional. Use them when a specific h
 
 ### 1. Safety wrapper: `service/tts.sh`
 
-When `TTS_SH` is unset, `talk.sh` invokes `service/tts.sh`. The wrapper interprets `TTS_ENGINE`, delegates ordinary engines to `service/tts_backends.sh`, and owns every direct or fallback xAI request.
+When `TTS_SH` is unset, `talk.sh` invokes `service/tts.sh`. The wrapper interprets `TTS_ENGINE`, handles built-in synthesis, delegates Inworld or an explicit `TTS_BACKEND_SH` override, and owns every direct or fallback xAI request.
 
-The wrapper will not send an xAI request until every segmented sentence has at least one valid xAI speech tag. It also clears `XAI_API_KEY` while the historical dispatcher runs, so the old raw-xAI fallback cannot be reached.
+The wrapper will not send an xAI request until every segmented sentence has at least one valid xAI speech tag. It also clears `XAI_API_KEY` while the historical dispatcher runs, so only the wrapper can use the configured xAI key.
 
 ### 2. Backend dispatcher: `service/tts_backends.sh`
 
-This contains the existing Supertonic, Qwen, NeuTTS, Inflect Nano, OpenAI-compatible, Inworld, and legacy xAI implementation functions. The safety wrapper invokes it with xAI credentials intentionally hidden. A normal backend failure returns to the wrapper, which may perform a separately validated xAI fallback.
+This contains the existing Supertonic, Qwen, NeuTTS, Inflect Nano, OpenAI-compatible, and Inworld implementation functions. The safety wrapper invokes it with xAI credentials intentionally hidden. A normal backend failure returns to the wrapper, which may perform a separately validated xAI fallback.
 
 ### 3. Implementation override: `TTS_SH`
 
@@ -310,7 +310,7 @@ Credential precedence on Unix is `STT_REMOTE_KEY`, then `STT_API_KEY`, then `OPE
 
 ## Effective Unix fallback chains
 
-These apply only when `TTS_SH` is unset. `tagged xAI` always means the hard per-sentence audit passed first.
+These chains apply to the built-in Unix client. **Every final xAI fallback in the table requires both `TTS_ALLOW_XAI_FALLBACK=1` and `XAI_API_KEY`.** Otherwise the client stops after the last listed local engine. Selecting `TTS_ENGINE=xai` directly requires the key and sends the reply through the sentence checks immediately.
 
 | Selected `TTS_ENGINE` | Effective attempt order |
 |---|---|
@@ -321,7 +321,7 @@ These apply only when `TTS_SH` is unset. `tagged xAI` always means the hard per-
 | `inflect` | Inflect Nano → NeuTTS → Supertonic → tagged xAI |
 | `openai` | OpenAI-compatible → Supertonic → NeuTTS → tagged xAI |
 | `inworld` | Inworld → Qwen3-TTS → Supertonic → NeuTTS → tagged xAI on non-auth failure |
-| `xai` | tagged xAI → Supertonic → NeuTTS |
+| `xai` | tagged xAI only |
 
 Unknown engines retain exit status 2. Explicit credential refusals retain exit status 3. Neither falls back to xAI.
 

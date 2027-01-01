@@ -2,13 +2,13 @@
 # talk.sh — VAD-driven voice conversation orchestrator
 #
 # A complete voice conversation cycle in two commands:
-#   talk.sh listen   → VAD record + xAI STT → prints transcribed text
-#   talk.sh speak    → TTS (xAI voice iris by default), then auto-listen
+#   talk.sh listen   → VAD record + local STT → prints transcribed text
+#   talk.sh speak    → TTS (local Supertonic by default), then auto-listen
 #
 # Depends on:
 #   vad_recorder.py  (Silero VAD + sounddevice)
 #   tts.sh           (NeuTTS / xAI / VibeVoice / Supertonic)
-#   xAI STT          (POST https://api.x.ai/v1/stt — non-streaming)
+#   Local STT        (Parakeet by default)
 #
 # Usage:
 #   talk.sh listen                  — record one utterance, transcribe, print text
@@ -50,10 +50,8 @@ play_wav() {
 # --- Configurable settings ---------------------------------------------------
 # Python env (tts-venv with silero-vad, sounddevice, onnxruntime, torch)
 : "${PYTHON:=}"  # auto-detect below
-# TTS — xAI cloud only. Local engines (qwen3-mlx, chatterbox, supertonic, qwen,
-# neutts, inflect, vibevoice) were removed from the default path: they do not
-# work on this setup. Override per call with TTS_ENGINE=<engine>.
-: "${TTS_ENGINE:=xai}"
+# Use the speech service installed by setup.sh unless explicitly overridden.
+: "${TTS_ENGINE:=supertonic}"
 # Qwen3-TTS (opt-in): fast 0.6B (:18881) / HQ 1.7B (:18882) MLX servers.
 # QWEN_TTS_QUALITY=fast|hq picks which; tts.sh resolves the actual URL.
 : "${QWEN_TTS_QUALITY:=hq}"
@@ -81,9 +79,7 @@ export TTS_ENGINE XAI_TTS_VOICE
 # --stt-backend=parakeet-mlx or --stt-backend=bark-mlx. Both MLX services accept
 # the legacy Parakeet model name below as an alias for their selected model.
 : "${STT_MODEL:=parakeet-tdt-0.6b-v3}"
-# local | remote | xai. Default is local CoreML Parakeet (launchd com.opencode.parakeet-stt,
-# restored 2026-08-23 with the FluidAudio CoreML speech-server on 127.0.0.1:5093).
-# Cost: ~0.5 GiB RSS / ~468 MB ANE neural footprint. Switch to `xai` to save it.
+# Remote transcription requires an explicit engine or URL.
 : "${STT_ENGINE:=local}"
 : "${STT_URL:=http://127.0.0.1:5093/v1/audio/transcriptions}"
 : "${STT_REMOTE_URL:=http://127.0.0.1:5093/v1/audio/transcriptions}"
@@ -102,15 +98,11 @@ export TTS_ENGINE XAI_TTS_VOICE
 # Speech-probability gate, 0.0-1.0 (xAI default 0.5). Lower transcribes quieter
 # speech at the cost of spurious text on background noise; 0 disables the gate.
 : "${XAI_STT_VAD_THRESHOLD:=}"
-# Optional bearer key for a REMOTE STT endpoint (e.g. OpenAI Whisper for slow CPUs).
-# Local Parakeet needs none, so this stays empty by default. STT_REMOTE_KEY wins,
-# then STT_API_KEY, then OPENAI_API_KEY.
-: "${STT_API_KEY:=${STT_REMOTE_KEY:-${OPENAI_API_KEY:-}}}"
-# For the xai engine the bearer is XAI_API_KEY (same key as xAI TTS) unless an
-# explicit STT key was already provided above.
-if [ "${STT_ENGINE}" = "xai" ] && [ -z "${STT_API_KEY:-}" ]; then
-    STT_API_KEY="${XAI_API_KEY:-}"
-fi
+# Only the designated provider may supply an implicit STT credential.
+case "$STT_ENGINE" in
+    remote) STT_API_KEY="${STT_REMOTE_KEY:-${STT_API_KEY:-${OPENAI_API_KEY:-}}}" ;;
+    xai) STT_API_KEY="${STT_API_KEY:-${XAI_API_KEY:-}}" ;;
+esac
 # VAD parameters (passed to vad_recorder.py)
 # 700ms trailing silence tolerates natural mid-sentence pauses without cutting
 # the turn early; lower to ~500 for snappier (but more interrupt-prone) endpointing.
@@ -125,6 +117,8 @@ fi
 # macOS system sound — on Linux/Windows the file won't exist and we fall back to \a beep
 : "${TALK_READY_SOUND:=/System/Library/Sounds/Tink.aiff}"
 : "${TALK_READY_DELAY_MS:=700}"
+# Do not cue or signal a recorder until its input stream is actually running.
+: "${TALK_READY_TIMEOUT_S:=60}"
 # Beep cue: a short synthesized tone played the instant TTS playback ends, so
 # the user hears "your turn" and recording begins immediately. Generated once
 # and cached (cross-platform, consistent). Set TALK_BEEP=0 to fall back to the
@@ -138,8 +132,9 @@ fi
 : "${TALK_LISTEN_GUARD_MS:=200}"
 # After speak finishes playback, immediately start listen (stdout = next user text)
 : "${TALK_AUTO_LISTEN:=1}"
-# Set to 0 when opening the mic during playback changes Bluetooth audio quality.
-: "${TALK_PRE_RECORD:=1}"
+# Open the mic after playback so Bluetooth headsets can retain A2DP output.
+# Set 1 to overlap recorder startup with playback when the devices support it.
+: "${TALK_PRE_RECORD:=0}"
 # Barge-in: detect user speech during TTS playback and interrupt
 # WARNING: requires echo cancellation or careful mic placement — TTS audio
 # bleeding into the mic will trigger false interrupts. Test before enabling.
@@ -165,13 +160,10 @@ if [ -z "$PYTHON" ]; then
     [ -z "$PYTHON" ] && PYTHON="python3"
 fi
 
-TTS_SH="${TTS_SH:-$HOME/.config/opencode/tts.sh}"
-if [ ! -x "$TTS_SH" ]; then
-    TTS_SH="$SERVICE_DIR/tts.sh"
-fi
+TTS_SH="${TTS_SH:-$SERVICE_DIR/tts.sh}"
 VAD_PY="$SERVICE_DIR/vad_recorder.py"
 
-TTS_LANG_SH="${TTS_LANG_SH:-$HOME/.config/opencode/tts_lang.sh}"
+TTS_LANG_SH="${TTS_LANG_SH:-$SERVICE_DIR/tts_lang.sh}"
 # shellcheck source=/dev/null
 [ -f "$TTS_LANG_SH" ] && . "$TTS_LANG_SH"
 
@@ -335,19 +327,57 @@ sys.exit(0 if utterance and utterance in commands else 1)
 PY
 }
 
-wait_recorder_ready() {
-    local pid="$1" events="$2"
-    local deadline=$((SECONDS + 15))
-    until grep -q '"event": "listening"' "$events"; do
-        if ! kill -0 "$pid" 2>/dev/null || [ "$SECONDS" -ge "$deadline" ]; then
-            kill "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null || true
-            rm -f "$events"
-            echo "[talk] Microphone did not become ready" >&2
-            return 1
+_talk_vad_pid=""
+_talk_vad_out=""
+_talk_tts_wav=""
+
+cleanup_recorder() {
+    if [ -n "$_talk_vad_pid" ]; then
+        local attempts=0
+        kill "$_talk_vad_pid" 2>/dev/null || true
+        # A stuck model/audio initialization must not hang shutdown indefinitely.
+        while kill -0 "$_talk_vad_pid" 2>/dev/null && [ "$attempts" -lt 20 ]; do
+            sleep 0.05
+            attempts=$((attempts + 1))
+        done
+        if kill -0 "$_talk_vad_pid" 2>/dev/null; then
+            kill -KILL "$_talk_vad_pid" 2>/dev/null || true
         fi
+        wait "$_talk_vad_pid" 2>/dev/null || true
+        _talk_vad_pid=""
+    fi
+    [ -z "$_talk_vad_out" ] || rm -f "$_talk_vad_out"
+    [ -z "$_talk_tts_wav" ] || rm -f "$_talk_tts_wav"
+    _talk_vad_out=""
+    _talk_tts_wav=""
+}
+
+wait_recorder_ready() {
+    local vad_pid="$1" vad_out="$2"
+    local deadline=$((SECONDS + TALK_READY_TIMEOUT_S))
+    while :; do
+        # An error takes precedence over an earlier readiness notification.
+        grep -qE '"event"[[:space:]]*:[[:space:]]*"error"' "$vad_out" && break
+        if grep -qE '"event"[[:space:]]*:[[:space:]]*"listening"' "$vad_out"; then
+            return 0
+        fi
+        kill -0 "$vad_pid" 2>/dev/null || break
+        (( SECONDS >= deadline )) && break
         sleep 0.05
     done
+    echo "[talk] Recorder failed to become ready (exited, errored, or timed out)" >&2
+    return 1
+}
+
+wait_recorder_done() {
+    local status=0
+    wait "$_talk_vad_pid" || status=$?
+    _talk_vad_pid=""
+    if [ "$status" -ne 0 ]; then
+        echo "[talk] Recorder failed during capture (exit $status)" >&2
+        cleanup_recorder
+        return "$status"
+    fi
 }
 
 cmd_listen() {
@@ -364,6 +394,7 @@ cmd_listen() {
     # VAD from triggering on cue bleed; ring buffer captures everything.
     local vad_out
     vad_out=$(mktemp /tmp/opencode-vad-output.XXXXXX)
+    _talk_vad_out="$vad_out"
 
     "$PYTHON" "$VAD_PY" --oneshot \
         --mic-query "$MIC_QUERY" \
@@ -374,12 +405,17 @@ cmd_listen() {
         --idle-timeout-s "${TALK_IDLE_TIMEOUT_S:-1440}" \
         2>/dev/null >"$vad_out" &
     local vad_pid=$!
+    _talk_vad_pid="$vad_pid"
 
-    wait_recorder_ready "$vad_pid" "$vad_out" || return 1
+    # Model loading may take seconds; a spawned process is not a ready mic.
+    if ! wait_recorder_ready "$vad_pid" "$vad_out"; then
+        cleanup_recorder
+        return 1
+    fi
     cmd_ready_cue >&2
 
     # Wait for VAD to finish (speech_end, idle_timeout, or error)
-    wait "$vad_pid"
+    wait_recorder_done || return $?
 
     # Parse the JSON output for the WAV file path
     local file
@@ -396,6 +432,7 @@ with open('$vad_out') as f:
         except: pass
     ")
     rm -f "$vad_out"
+    _talk_vad_out=""
 
     if [ -z "$file" ] || [ ! -f "$file" ]; then
         echo "[talk] No speech captured; continuing to listen" >&2
@@ -419,7 +456,7 @@ with open('$vad_out') as f:
     if is_stop_phrase "$text"; then
         echo "[talk] Stop phrase detected (\"$text\"): ending session" >&2
         rm -f "$file"
-        cmd_archive_merge >/dev/null 2>&1 || true
+        if [ "${TALK_AUDIO_ARCHIVE:-0}" = 1 ]; then cmd_archive_merge >/dev/null 2>&1 || true; fi
         echo "__TALK_STOP__"
         return
     fi
@@ -446,7 +483,7 @@ _audio_session_dir() {
 # Keep what the microphone captured, so the merged file is a real conversation
 # and not just one side of it.
 _archive_heard() {
-    [ "${TALK_AUDIO_ARCHIVE:-1}" = "1" ] || return 0
+    [ "${TALK_AUDIO_ARCHIVE:-0}" = "1" ] || return 0
     local src="$1"
     [ -f "$src" ] && [ -s "$src" ] || return 0
     command -v ffmpeg >/dev/null 2>&1 || return 0
@@ -564,7 +601,6 @@ _talk_lock_acquire() {
     done
     printf '%s' "$$" > "$TALK_AUDIO_LOCK/pid" 2>/dev/null || true
     _talk_lock_held=1
-    trap '_talk_lock_release' EXIT INT TERM
     return 0
 }
 # --- end global audio lock ---------------------------------------------------
@@ -616,6 +652,7 @@ cmd_speak() {
             bash "$TTS_SH" "$text" "$lang" 2>/dev/null) || true
 
         if [ -n "$tts_wav" ] && [ -f "$tts_wav" ]; then
+            _talk_tts_wav="$tts_wav"
             # Pre-generate the beep now so the cue is instant at hand-off.
             if [ "${TALK_READY_CUE}" != "0" ]; then
                 ensure_beep || true
@@ -623,6 +660,7 @@ cmd_speak() {
 
             local vad_out vad_pid
             vad_out=$(mktemp /tmp/opencode-vad-output.XXXXXX)
+            _talk_vad_out="$vad_out"
             "$PYTHON" "$VAD_PY" --oneshot \
                 --mic-query "$MIC_QUERY" \
                 --output-file "${TMPDIR:-/tmp}/opencode-utterance.wav" \
@@ -632,11 +670,18 @@ cmd_speak() {
                 --idle-timeout-s "${TALK_IDLE_TIMEOUT_S:-1440}" \
                 2>/dev/null >"$vad_out" &
             vad_pid=$!
+            _talk_vad_pid="$vad_pid"
 
             if ! wait_recorder_ready "$vad_pid" "$vad_out"; then
+                # A failed standby stream can still work after playback.
+                # Keep the synthesized reply while cleaning up the failed recorder.
+                _talk_tts_wav=""
+                cleanup_recorder
+                _talk_tts_wav="$tts_wav"
                 local playback_status=0
                 play_wav "$tts_wav" || playback_status=$?
                 rm -f "$tts_wav"
+                _talk_tts_wav=""
                 _talk_lock_release
                 [ "$playback_status" -eq 0 ] || return "$playback_status"
                 cmd_listen
@@ -644,25 +689,28 @@ cmd_speak() {
             fi
 
             if ! play_wav "$tts_wav"; then
-                kill "$vad_pid" 2>/dev/null || true
-                wait "$vad_pid" 2>/dev/null || true
-                rm -f "$tts_wav" "$vad_out"
+                echo "[talk] Playback failed" >&2
+                cleanup_recorder
                 _talk_lock_release
                 return 1
             fi
             rm -f "$tts_wav"
-            cmd_ready_cue >&2
-            if ! kill -USR1 "$vad_pid" 2>/dev/null; then
-                wait "$vad_pid" 2>/dev/null || true
-                rm -f "$vad_out"
+            _talk_tts_wav=""
+            # Capture may have failed while the reply was playing.
+            if ! wait_recorder_ready "$vad_pid" "$vad_out"; then
+                cleanup_recorder
                 _talk_lock_release
-                cmd_listen
-                return
+                return 1
             fi
-            _talk_lock_release
+            cmd_ready_cue >&2
+            _talk_lock_release         # audio done: let other agents speak
+            if ! kill -USR1 "$vad_pid" 2>/dev/null; then
+                cleanup_recorder
+                return 1
+            fi
             echo "Listening…" >&2
 
-            wait "$vad_pid"
+            wait_recorder_done || return $?
 
             local file
             file=$("$PYTHON" -c "
@@ -678,6 +726,7 @@ with open('$vad_out') as f:
         except: pass
 ")
             rm -f "$vad_out"
+            _talk_vad_out=""
 
             if [ -n "$file" ] && [ -f "$file" ]; then
                 local stt_info stt_url stt_model text
@@ -706,7 +755,7 @@ with open('$vad_out') as f:
         echo "[talk] TTS pre-generation failed, falling back to simple mode" >&2
     fi
 
-    # Simple mode (fallback): TTS generates + plays, then listen
+    # Sequential mode (default and fallback): finish playback, then open the mic.
     if ! TTS_ENGINE="$TTS_ENGINE" \
     VIBEVOICE_MODEL="${VIBEVOICE_MODEL:-vibe-realtime-8bit}" \
     VIBEVOICE_VOICE="${VIBEVOICE_VOICE:-en-Emma_woman}" \
@@ -942,11 +991,13 @@ cmd_status() {
                 echo "    $_qname $_qu — not reachable"
             fi
         done
+    elif [ "$TTS_ENGINE" = "libra" ]; then
+        echo "  Local Libra: http://127.0.0.1:18892/v1, voice ${LIBRA_TTS_VOICE:-nina}"
     elif [ "$TTS_ENGINE" = "xai" ]; then
         echo "  xAI voice: ${XAI_TTS_VOICE:-eve}"
         echo "  xAI model: ${XAI_TTS_MODEL:-grok-2-audio}"
         echo "  API key: $([ -n "${XAI_API_KEY:-}" ] && echo 'set' || echo 'NOT SET')"
-        echo "  Fallback: none (xAI only; local TTS removed); macOS say disabled"
+        echo "  Fallback: none (explicit xAI mode)"
     elif [ "$TTS_ENGINE" = "vibevoice" ] || [ "$TTS_ENGINE" = "vibe" ] || [ "$TTS_ENGINE" = "mlx-vibe" ]; then
         echo "  VibeVoice model: ${VIBEVOICE_MODEL:-vibe-realtime-8bit}"
         echo "  VibeVoice voice: ${VIBEVOICE_VOICE:-en-Emma_woman}"
@@ -1051,8 +1102,8 @@ print('  silero-vad :', silero_vad.__version__)
 
 cmd_voices() {
     cat <<'VOICES'
-=== xAI TTS (TTS_ENGINE=xai, default) — set XAI_TTS_VOICE ===
-  eve (default)  iris  ara  leo  rex  sal
+=== xAI TTS (TTS_ENGINE=xai, opt-in) — set XAI_TTS_VOICE ===
+  eve  iris (default)  ara  leo  rex  sal
 
 === Google Gemini TTS (TTS_ENGINE=google) — set GEMINI_TTS_VOICE ===
   Zephyr   Bright        Puck          Upbeat
@@ -1072,7 +1123,7 @@ cmd_voices() {
   Sadaltager Knowledgeable  Sulafat    Warm
 
 Examples:
-  XAI_TTS_VOICE=leo talk.sh speak 'hola'
+  TTS_ENGINE=xai XAI_TTS_VOICE=leo talk.sh speak 'hola'
   TTS_ENGINE=google GEMINI_TTS_VOICE=Sulafat talk.sh speak '[warmly]hola'
 
 Google direction is English in square brackets and needs GEMINI_API_KEY or
@@ -1091,6 +1142,12 @@ cmd_devices() {
         "$PYTHON" "$VAD_PY" --print-selected-mic 2>&1 || echo "(selection failed)"
     fi
 }
+
+# Cover standalone listen as well as speak, without replacing cleanup when the
+# audio lock is acquired. Signal exits run the same bounded recorder cleanup.
+trap 'cleanup_recorder; _talk_lock_release' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 case "${1:-listen}" in
     listen|record|hear)

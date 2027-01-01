@@ -1,8 +1,8 @@
 ---
 name: talk
 description: >-
-  Orchestrates VAD-driven voice conversation (Silero VAD listen, xAI cloud STT,
-  xAI cloud TTS voice eve by default; local TTS engines removed from the default path).
+  Orchestrates voice conversations with local Silero VAD, Parakeet transcription
+  and Supertonic speech by default. Hosted providers require explicit selection.
   Use when the user says talk, voice, speak, habla, voz, audio, talk mode, or wants
   spoken back-and-forth. Also when they ask to read a reply aloud (say it, speak that).
   Triggers on: voice, talk, speak, habla, audio, tts, stt.
@@ -23,29 +23,38 @@ each agent's skills directory by `setup.sh` / `setup.ps1`.
 | Hermes Agent | `~/.hermes/skills/talk/` |
 | Codex        | `~/.codex/skills/talk/` |
 
-**Default STT:** **xAI cloud** — `POST https://api.x.ai/v1/stt` (non-streaming), needs `XAI_API_KEY`. Same key as the TTS side. Switched from local Parakeet on 2026-08-19: the `com.opencode.parakeet-stt` launchd job was booted out and `launchctl disable`d to reclaim ~1.8 GB of resident footprint on a 24 GB Mac that was swapping hard.
+**Default STT** uses local Parakeet on port 5093. Remote transcription sends recorded audio to the configured provider. Only use it when requested.
 
 > **xAI STT is NOT OpenAI-compatible.** There is no `model` field, and `file` **must be the last multipart field**. Response is `{text, language, duration, words[]}`. The streaming WebSocket endpoint (`wss://api.x.ai/v1/stt`) is deliberately unused — turn endpointing is already done locally by `vad_recorder.py`, so only complete utterances are ever uploaded.
 
 | Env var | Default | Effect |
 |---|---|---|
-| `STT_ENGINE` | `xai` | `xai` \| `local` \| `remote` |
+| `STT_ENGINE` | `local` | `xai` \| `local` \| `remote` |
 | `XAI_STT_URL` | `https://api.x.ai/v1/stt` | endpoint |
 | `XAI_STT_LANGUAGE` | *(empty)* | empty = auto-detect, required for es/en code-switching. Setting it also sends `format=true`, enabling Inverse Text Normalization ("twenty seven" → "27") |
 | `XAI_STT_FILLER_WORDS` | `false` | keep "um"/"uh" in the transcript |
 | `XAI_STT_VAD_THRESHOLD` | *(unset)* | xAI-side speech gate 0.0–1.0 (their default 0.5); `0` disables |
 
-**Falling back to local Parakeet** (re-enables the ~1.8 GB service):
+**Default TTS** uses local Supertonic on port 8766. A configured xAI key alone never enables cloud fallback. Select `TTS_ENGINE=xai` for direct xAI speech or set `TTS_ALLOW_XAI_FALLBACK=1` with a key to allow sending reply text to xAI if local speech fails. Keep the default local route unless the user requests hosted synthesis.
+
+**Bluetooth playback:** `TALK_PRE_RECORD=0` is the default. The reply finishes
+playing before the mic opens, so capture does not force hands-free playback.
+Keep `TALK_BARGE_IN=0` for a Bluetooth headset used as both output and microphone.
+Use `TALK_PRE_RECORD=1` only when the devices support capture during playback.
+This reduces the gap between turns, but can reduce Bluetooth output quality.
+
+For local F4 speech with 20 denoising steps, export these for every talk command:
+
 ```bash
-launchctl enable gui/501/com.opencode.parakeet-stt
-launchctl bootstrap gui/501 ~/Library/LaunchAgents/com.opencode.parakeet-stt.plist
-STT_ENGINE=local ~/.config/opencode/skills/talk/talk.sh status
+export TTS_ENGINE=supertonic
+export SUPERTONIC_VOICE=F4
+export SUPERTONIC_STEPS=20
+export TALK_PRE_RECORD=0
+export TALK_BARGE_IN=0
 ```
 
-**Default TTS:** **xAI cloud** (`https://api.x.ai/v1/tts`, needs `XAI_API_KEY`) with voice **`eve`**. Long replies are chunked at sentence boundaries and synthesized in parallel. Local TTS engines (qwen3-mlx, chatterbox, supertonic, qwen, neutts, inflect, vibevoice) were **removed from the default speak path** — they do not work on this setup — but remain selectable per call with `TTS_ENGINE=<name>`. `say`/TTS-system fallback is intentionally disabled.
-
-Codex and Claude Code symlink this same skill directory, so this xAI default is
-shared by Codex, Claude, and OpenCode.
+Use `talk.sh devices` to select a real input with `MIC_QUERY`. On Linux,
+`bluez_input` selects a Bluetooth microphone; `.monitor` inputs record playback.
 
 **Audio playback:** `afplay` (macOS), `ffplay`/`aplay`/`paplay` (Linux), `ffplay`/SoundPlayer (Windows via `talk.ps1`).
 
@@ -69,7 +78,7 @@ shared by Codex, Claude, and OpenCode.
 
 ```bash
 ~/.config/opencode/skills/talk/talk.sh listen    # block until user stops; print transcript
-~/.config/opencode/skills/talk/talk.sh speak "…" # xAI voice iris (no local fallback)
+~/.config/opencode/skills/talk/talk.sh speak "…" # local speech followed by listening
 ~/.config/opencode/skills/talk/talk.sh status    # health check (all backends)
 ~/.config/opencode/skills/talk/talk.sh devices   # list mics
 ~/.config/opencode/skills/talk/talk.sh loop      # continuous loop (tty or pipe stdin)
@@ -81,22 +90,10 @@ When the user enters talk/voice mode:
 
 1. **First turn only** — `talk.sh listen`. Stdout = first user utterance (may be empty → listen again).
 2. **Think** — Reply to that text. Keep answers **short** for voice.
-3. **Speak + listen** — `talk.sh speak '<reply>'` (escape single quotes). This plays TTS, plays a short **beep**, and **opens the mic the instant the audio ends** (the recorder is pre-warmed during playback and flipped live by signal — no timing guess, no gap). **Stdout = the user's next utterance** (same as `listen`).
+3. **Speak + listen** — `talk.sh speak '<reply>'` (escape single quotes). This finishes TTS playback, then starts the recorder and its ready cue. Allow a short recorder-startup delay. With `TALK_PRE_RECORD=1`, recorder startup overlaps playback instead. **Stdout = the user's next utterance** (same as `listen`).
 4. **Loop** — Go to step 2 with the text from step 3. **Do not call `listen` separately** after `speak` (it is built in).
 
-The session **persists** across natural pauses and stays open until the user explicitly cancels via one of three signals:
-
-| Signal | Trigger | How the loop ends |
-|--------|---------|--------------------------------|
-| Keyboard | `Ctrl+C` / `Cmd+D` (sent to `talk.sh`) | n/a — process killed |
-| Session silence | No speech for `TALK_IDLE_TIMEOUT_S` (default 1440s = 24 min) | yes |
-| Spoken stop phrase | User says a command in `TALK_STOP_PHRASES` (default `"stop talk"`) | Stdout is `__TALK_STOP__` |
-
-When you receive `__TALK_STOP__` from `talk.sh speak` or `talk.sh listen`, exit the conversation loop.
-
-### Idle timeout
-
-`listen` exits cleanly with empty stdout after `TALK_IDLE_TIMEOUT_S` seconds (default: **1440** = 24 min) if no speech is detected. This is the **session-silence window**: if the user walks away, the loop ends after 24 min of silence. Set `TALK_IDLE_TIMEOUT_S=0` to disable, or override per-session with e.g. `TALK_IDLE_TIMEOUT_S=1800 talk.sh speak …` for 30 min.
+The Unix microphone loop retries after silence. End the conversation on `__TALK_STOP__` or keyboard cancellation. Surface command failures to the user.
 
 ### Stop phrases
 
@@ -105,9 +102,8 @@ When you receive `__TALK_STOP__` from `talk.sh speak` or `talk.sh listen`, exit 
 ### Rules
 
 - Always invoke `talk.sh` via Shell; never fake transcription or audio.
-- **Empty stdout from `speak`** = user ended the session (stop phrase, silence timeout, or keyboard). Exit the conversation loop; do not retry `listen`.
 - One-off read-aloud only (no mic): `TALK_AUTO_LISTEN=0 talk.sh speak '…'`.
-- TTS down (xAI failed) → check `XAI_API_KEY` and network; do not use macOS `say`, do not switch to local engines.
+- On speech failure, check the selected service with `talk.sh status`. Keep hosted speech opt-in.
 - First session turn: `talk.sh status` if services were recently restarted.
 
 ## Environment
@@ -117,20 +113,20 @@ When you receive `__TALK_STOP__` from `talk.sh speak` or `talk.sh listen`, exit 
 | `STT_ENGINE` | `local` | STT backend — `local` Parakeet (ONNX, **CPU**) on `:5093` by default; or `remote` (set `STT_REMOTE_URL` + `STT_API_KEY`) for OpenAI Whisper etc. |
 | `STT_MODEL` | `parakeet-tdt-0.6b-v3` | Parakeet ONNX/CPU model (same on all platforms) |
 | `STT_URL` | `http://127.0.0.1:5093/v1/audio/transcriptions` | Parakeet ONNX endpoint |
-| `TTS_ENGINE` | `xai` | TTS backend — xAI cloud (default, voice iris). Local engines (`qwen3-mlx`, `chatterbox-turbo-mlx`, `supertonic`, `qwen`, `neutts`) and remote `openai` remain opt-in via this variable. |
-| `QWEN3_MLX_MODEL` | `~/mlx-models/qwen3-tts-12hz-1.7b-base-mlx-8bit` | Explicit local Qwen3-TTS 1.7B W8 checkpoint used by the default route. |
+| `TTS_ENGINE` | `supertonic` | Local Supertonic by default. Set an explicit engine to change providers. |
+| `QWEN3_MLX_MODEL` | `~/mlx-models/qwen3-tts-12hz-1.7b-base-mlx-8bit` | Explicit local Qwen3-TTS 1.7B W8 checkpoint used by the optional Qwen route. |
 | `QWEN3_MLX_REF_AUDIO_EN` | `~/voices/qwen3-mlx-carina-en.wav` | English reference recording. |
 | `QWEN3_MLX_REF_AUDIO_ES` | `~/voices/qwen3-mlx-carina-es.wav` | Spanish reference recording. |
 | `QWEN3_MLX_CHUNK_WORDS` | `25` | Sentence-aware chunk ceiling, clamped to 20-30 words. |
 | `OPENAI_API_KEY` | (for `openai`) | Bearer key for remote OpenAI-compatible TTS (or `OPENAI_TTS_KEY`); `OPENAI_TTS_URL` sets the base URL |
 | `SUPERTONIC_URL` | `http://127.0.0.1:8766` | Supertonic 3 TTS endpoint (auto-installed) |
 | `SUPERTONIC_VOICE` | `F4` | Voice style `F1`–`F5` / `M1`–`M5` |
-| `TTS_QUALITY` | `normal` | `normal` = 8 steps, `high` = 20 steps; `SUPERTONIC_STEPS=<1-20>` overrides |
+| `TTS_QUALITY` | `high` | Unix native client uses 20 steps. Set `normal` for 8. |
 | `TTS_FADE_MS` | `6` | Fade-in/out (ms) applied to each TTS clip/chunk to kill onset/offset clicks; `0` disables |
 | `QWEN_TTS_QUALITY` | `hq` | Qwen3-TTS server: `fast` (0.6B :18881), `hq` (1.7B :18882), `lazy` (1.7B :18883, auto-start). Server + setup: https://github.com/groxaxo/Qwen3-TTS-Openai-Fastapi |
 | `QWEN_TTS_VOICE` | `vivian` | Qwen3-TTS voice (serena, vivian, ryan, aiden, …) |
-| `XAI_API_KEY` | (required) | API key for xAI TTS (the default engine) |
-| `XAI_TTS_VOICE` | `eve` | xAI voice: `iris`, `ara`, `eve`, `leo`, `rex`, `sal` |
+| `XAI_API_KEY` | optional | Required only for selected xAI services. |
+| `XAI_TTS_VOICE` | `iris` | xAI voice: `iris`, `ara`, `eve`, `leo`, `rex`, `sal` |
 | `TALK_READY_CUE` | 1 | Play a short tone before `listen` |
 | `TALK_READY_SOUND` | Tink.aiff | macOS fallback ready sound (used when `TALK_BEEP=0`) |
 | `TALK_READY_DELAY_MS` | 700 | Ignore mic after cue (standalone `listen` only) |
@@ -138,29 +134,28 @@ When you receive `__TALK_STOP__` from `talk.sh speak` or `talk.sh listen`, exit 
 | `TALK_BEEP_MS` | `150` | Beep duration (ms) |
 | `TALK_BEEP_FREQ` | `880` | Beep frequency (Hz) |
 | `VAD_THRESHOLD` | 0.5 | Speech sensitivity — lower = catches softer speech; raise toward 0.6–0.7 to ignore background noise / other speakers (single mic, no speaker separation) |
-| `VAD_MIN_SILENCE_MS` | 700 | End-of-turn silence (700ms tolerates mid-sentence pauses; lower for snappier turns) |
+| `VAD_MIN_SILENCE_MS` | 1500 | End-of-turn silence (1500ms tolerates mid-sentence pauses; lower for snappier turns) |
 | `MIC_QUERY` | _(empty)_ | Mic name substring; empty = auto-detect → honors the macOS system-default input (System Settings → Sound → Input), skipping virtual adapters (NoMachine, VirtualBox, VMware) |
 | `TALK_AUTO_LISTEN` | `1` | After `speak`, run `listen` |
-| `TALK_PRE_RECORD` | `1` | Open the mic before reply playback and enable detection after the cue. Set to `0` if opening a Bluetooth headset mic affects playback. |
+| `TALK_PRE_RECORD` | `0` | Set to `1` to open the mic in standby before playback. |
 | `TALK_BARGE_IN` | `0` | Interrupt TTS on speech (opt-in) |
-| `TALK_IDLE_TIMEOUT_S` | `1440` | Session-silence window: exit listen if no speech within N seconds (0=disabled, 1440=24 min) |
-| `TALK_STOP_PHRASES` | `stop talk` | Pipe-separated commands that match the complete transcribed utterance |
+| `TALK_IDLE_TIMEOUT_S` | `0` | Unix microphone silence timeout per attempt. Zero waits indefinitely. |
+| `TALK_STOP_PHRASES` | `stop talk` | Pipe-separated commands that match the full utterance |
 
 ## Troubleshooting
 
 | Problem | Action |
 |---------|--------|
 | No transcription | `talk.sh status` — check Parakeet ONNX on `:5093`. macOS: `launchctl kickstart -k gui/$UID/com.opencode.parakeet-stt`. Linux: `systemctl --user start opencode-parakeet-stt`. Windows: `Start-ScheduledTask 'OpenCode-Parakeet-STT'` |
-| No TTS | `talk.sh status` — xAI is the default engine; check `XAI_API_KEY` is set and reachable. Local engines are opt-in only (`TTS_ENGINE=<name>`) |
+| No TTS | Run `talk.sh status` and check the selected service. Local Supertonic listens on port 8766. |
 | VAD misses speech | `talk.sh devices`; lower `VAD_THRESHOLD` |
 | VAD grabs background speech / TV / others | Raise `VAD_THRESHOLD` toward `0.6`–`0.7` (single mic, no speaker separation — it captures whatever crosses the threshold) |
 | Wrong microphone | `talk.sh devices`; set `MIC_QUERY` to your mic name substring |
 | No audio on Linux | Install ffmpeg: `sudo apt install ffmpeg` or `sudo dnf install ffmpeg` |
 | No audio on Windows | Install ffmpeg: `winget install Gyan.FFmpeg` |
 | xAI TTS fails | Check `XAI_API_KEY` is set; `talk.sh status` shows key status |
-| Listen blocks forever | Set `TALK_IDLE_TIMEOUT_S` (default 1440s = 24 min); check that mic is working with `talk.sh devices` |
-| Want to end the conversation | Speak any phrase in `TALK_STOP_PHRASES` (default `"stop talk"`), wait 24 min in silence, or send `Ctrl+C` to `talk.sh` |
-| Agent keeps re-calling `listen` after cancel | Empty stdout from `talk.sh speak` means session ended — break out of the loop, do not retry `listen` |
+| Listen waits indefinitely | Check input with `talk.sh devices`. Silence alone keeps the session open. |
+| Want to end the conversation | Say a configured stop phrase or interrupt the process. |
 | All TTS failed | Fix backends; system TTS fallback intentionally not used |
 | Backends not running | Rerun `./setup.sh` (macOS/Linux) or `.\setup.ps1` (Windows) |
 
@@ -210,29 +205,9 @@ Every outgoing turn is logged to the bus even when the mic is on
 (`TALK_BUS_LOG=1`), so an agent joining later can pick up from the last message.
 
 
-## Sentence-level xAI speech tagging (always on)
+## Unix xAI sentence tagging
 
-Every sentence handed to xAI TTS is first run through
-[`groxaxo/xai-sentence-tagger`](https://github.com/groxaxo/xai-sentence-tagger)
-(installed at `~/.local/share/xai-sentence-tagger`, wrapper at
-`~/.local/bin/xai_tag.sh`), so each sentence carries at least one speech-direction
-tag and the voice actually conveys emotion. Tagging happens **per sentence**,
-inside the parallel chunk workers, so it costs no extra wall-clock.
-
-| Variable | Default | Effect |
-|---|---|---|
-| `XAI_TAG` | `1` | `0` disables tagging |
-| `XAI_TAG_SH` | `~/.local/bin/xai_tag.sh` | wrapper path |
-| `XAI_TAG_COVERAGE` | `natural` | `all` = exhaustive/theatrical |
-| `XAI_TAG_LANGUAGE` | `auto` | forced language for the segmenter |
-| `XAI_TAG_TIMEOUT` | `20` | seconds before falling back to untagged |
-
-The tagger's LLM is configured in `~/.local/share/xai-sentence-tagger/.env`
-(currently xAI `grok-4.20-0309-non-reasoning`). It **fails open**: on timeout,
-API error, or any output whose stripped text doesn't match the source exactly,
-the original untagged sentence is synthesized instead.
-
-Default voice is **`eve`**.
+The bundled `xai_sentence_tagger.py` checks each sentence. The Unix client verifies the full report before sending a single synthesis request. If validation fails, it stops. Use `TTS_TAG_MODE=deterministic` to avoid calling a tagging model.
 
 ## Google Gemini voices
 
@@ -258,7 +233,7 @@ catalog — the two providers do not share a tag syntax. Contract follows
 
 ## Conversation audio archive (Opus)
 
-Every synthesized utterance and every microphone capture is kept as **Opus**
+When enabled with `TALK_AUDIO_ARCHIVE=1`, Talk saves available audio as **Opus**
 under a per-conversation subfolder, so a session can be replayed later at a
 fraction of WAV's size:
 
@@ -268,12 +243,9 @@ $TALK_AUDIO_DIR/<session>/<UTCstamp>-<pid>-heard-user.opus
 $TALK_AUDIO_DIR/<session>/conversation.opus        # the merged session
 ```
 
-For a chunked xAI reply the sentence chunks are concatenated first, so one clip
-is one utterance rather than one sentence.
-
 | Variable | Default | Effect |
 |---|---|---|
-| `TALK_AUDIO_ARCHIVE` | `1` | `0` disables archiving entirely |
+| `TALK_AUDIO_ARCHIVE` | `0` | Set to `1` to keep audio clips |
 | `TALK_AUDIO_DIR` | `~/.talk-audio` | archive root |
 | `TALK_SESSION` | `<UTC date>-<agent>` | conversation subfolder name |
 | `TALK_AUDIO_BITRATE` | `32k` | Opus bitrate (mono, 48 kHz) |

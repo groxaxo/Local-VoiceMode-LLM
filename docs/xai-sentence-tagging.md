@@ -12,9 +12,9 @@ reply text
    ▼
 service/tts.sh                         safety wrapper
    │
-   ├─ non-xAI engine ─► service/tts_backends.sh
+   ├─ non-xAI engine ─► local or selected backend
    │                         │
-   │                         └─ failure ───────────┐
+   │                         └─ opt-in fallback ───┐
    │                                               │
    └─ xAI selected ────────────────────────────────┤
                                                    ▼
@@ -30,7 +30,7 @@ service/tts.sh                         safety wrapper
                                           POST xAI /v1/tts
 ```
 
-The historical engine implementations remain in `service/tts_backends.sh`. The wrapper clears `XAI_API_KEY` while running that dispatcher, which makes its legacy raw-xAI fallback unreachable. If the selected/local backends fail, control returns to the wrapper and the final xAI attempt passes through the same sentence tagger.
+The wrapper clears `XAI_API_KEY` while running a delegated dispatcher. To allow xAI after an ordinary synthesis failure, set both `TTS_ALLOW_XAI_FALLBACK=1` and `XAI_API_KEY`. The default local path stops without sending text to xAI.
 
 ## Invariant
 

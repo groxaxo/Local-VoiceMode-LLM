@@ -146,7 +146,7 @@ detect_and_persist_tts() {
             "TTS_ENGINE=neutts" > "$ENV_FILE" 2>/dev/null || true
     else
         warn "No local TTS (Supertonic :8766/:8765, NeuTTS :8020) detected — talk.sh's own"
-        warn "engine chain applies (will use xAI cloud if XAI_API_KEY is set)."
+        warn "engine chain applies (xAI fallback requires explicit opt-in and a key)."
     fi
 }
 

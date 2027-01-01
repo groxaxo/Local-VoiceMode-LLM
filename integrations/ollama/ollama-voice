@@ -214,7 +214,7 @@ def detect_local_tts():
     Respects an explicit non-local engine choice and the OLLAMA_VOICE_NO_DETECT
     opt-out. Otherwise probes the candidate Supertonic ports (the one already
     set/cached first, then :8766, then :8765) for a server that actually returns
-    audio, caches the winner, and prefers local NeuTTS before the xAI cloud. This
+    audio, caches the winner, and tries local NeuTTS next. This
     is what makes local-first TTS work portably without per-host shell config.
     """
     if os.environ.get("OLLAMA_VOICE_NO_DETECT") == "1":
@@ -243,7 +243,7 @@ def detect_local_tts():
         return
 
     warn("No local TTS found (:8766/:8765 Supertonic, :8020 NeuTTS) — talk.sh's chain "
-         "applies (xAI cloud only as a last resort).")
+         "applies (xAI fallback requires explicit opt-in and a key).")
 
 
 # --------------------------------------------------------------------------- #

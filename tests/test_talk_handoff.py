@@ -103,3 +103,9 @@ def test_stop_command_matches_full_utterance_with_punctuation(talk):
     assert talk("listen", "¡TERMINAR LA CONVERSACIÓN!") == (
         "__TALK_STOP__", ["mic ready", "beep.wav"],
     )
+
+
+def test_pre_record_respects_disabled_ready_cue(talk):
+    assert talk("speak", "Next turn", TALK_READY_CUE="0") == (
+        "Next turn", ["mic ready", "reply.wav", "activate"],
+    )

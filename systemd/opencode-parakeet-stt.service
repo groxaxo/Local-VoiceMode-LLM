@@ -8,6 +8,7 @@ ExecStart=%h/.config/opencode/parakeet-stt/.venv/bin/python %h/.config/opencode/
 WorkingDirectory=%h/.config/opencode/parakeet-stt
 Restart=always
 RestartSec=5
+Environment=PARAKEET_HOST=127.0.0.1
 Environment=PARAKEET_PORT=5093
 Environment=PARAKEET_USE_GPU=false
 Environment=PARAKEET_DEFAULT_MODEL=parakeet-tdt-0.6b-v3

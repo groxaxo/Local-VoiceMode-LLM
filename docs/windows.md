@@ -2,6 +2,8 @@
 
 The supported Windows path runs Silero VAD, Parakeet STT, and Supertonic TTS locally on the CPU. The backend APIs listen only on `127.0.0.1` and start through per-user Task Scheduler tasks. Administrator access is not required for the project installation or tasks.
 
+The PowerShell client keeps speech local even if `XAI_API_KEY` is set. Use `TTS_ENGINE=xai` for hosted speech, or set `TTS_ALLOW_XAI_FALLBACK=1` to allow xAI after Supertonic fails. Both choices require a key and send reply text to xAI.
+
 ![Local VoiceMode LLM logo](../windows/assets/voicemode-logo.svg)
 
 ## Prerequisites

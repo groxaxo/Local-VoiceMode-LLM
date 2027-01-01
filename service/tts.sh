@@ -1,10 +1,8 @@
 #!/bin/bash
 # tts.sh — TTS CLI for OpenCode / talk skill.
 #
-# Default engine: xai (voice iris). Local engines (qwen3-mlx, chatterbox,
-# supertonic, qwen, neutts, inflect, vibevoice) are NOT used by default — they
-# were removed from the default path because they do not work on this setup.
-# Set TTS_ENGINE explicitly to use any other engine. macOS `say` is never used.
+# Default engine: local Supertonic. Hosted speech requires explicit selection
+# or TTS_ALLOW_XAI_FALLBACK=1 after local engines fail.
 #
 # Slow CPU? Point TTS_ENGINE=openai at any OpenAI-compatible endpoint (OpenAI, a
 # hosted provider, or your own remote box) to offload synthesis. See docs/providers.md.
@@ -14,8 +12,7 @@ set -e
 # Cross-platform WAV playback (macOS afplay, Linux ffplay/aplay/paplay)
 play_wav() {
     # Central archive point: one clip per played utterance, every engine.
-    # The xAI chunked path suppresses this and archives the joined utterance.
-    [ "${_ARCHIVE_SUPPRESS:-0}" = "1" ] || _archive_audio "$1" spoken
+    _archive_audio "$1" spoken
     local f="$1"
     [ -f "$f" ] || return 1
     case "$(uname -s 2>/dev/null)" in
@@ -35,7 +32,7 @@ play_wav() {
 
 # Split text into sentence chunks on . ! ? — merges any fragment shorter than
 # 2 words into a neighbor so we never end up synthesizing a lone "Mr." or "3.".
-# Shared by every engine that chunks (xAI, OpenAI, Chatterbox Turbo MLX).
+# Shared by every engine that chunks (OpenAI, Chatterbox Turbo MLX).
 split_sentences_json() {
     python3 -c "
 import sys, re, json
@@ -188,14 +185,12 @@ PY
 }
 
 # --- Engine config -----------------------------------------------------------
-# Default engine is xAI cloud TTS (needs XAI_API_KEY), voice "iris" by default.
-# Local engines were removed from the default path — they don't work here —
-# but remain selectable with TTS_ENGINE=<name>:
+# Optional engines:
 #   chatterbox-turbo-mlx — local Lucía Chatterbox Turbo bundle (Apple Silicon)
 #   qwen      — local MLX Qwen3-TTS server (Apple Silicon). Setup/server:
 #               https://github.com/groxaxo/Qwen3-TTS-Openai-Fastapi
 #   neutts    — local NeuTTS GGUF server
-: "${TTS_ENGINE:=xai}"
+: "${TTS_ENGINE:=supertonic}"
 : "${CHATTERBOX_TURBO_MLX_PYTHON:=$HOME/.venvs/chatterbox-turbo-mlx/bin/python}"
 : "${CHATTERBOX_TURBO_MLX_MODEL:=$HOME/mlx-models/chatterbox-lucia-latam-ordered-turbo-mlx-8bit-g128}"
 : "${CHATTERBOX_TURBO_MLX_REF_AUDIO:=$HOME/chatterbox-finetunino/latam_runs/profiles/lucia-latam-ar-recipe-ordered/reference.wav}"
@@ -273,7 +268,8 @@ esac
 : "${OPENAI_TTS_FORMAT:=wav}"
 
 # shellcheck source=tts_lang.sh
-. "${TTS_LANG_SH:=$HOME/.config/opencode/tts_lang.sh}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "${TTS_LANG_SH:-$SCRIPT_DIR/tts_lang.sh}"
 
 TEXT="${1:-Hello.}"
 OUTPUT="${TTS_OUTPUT:-/tmp/opencode-speech.wav}"
@@ -369,21 +365,6 @@ print(json.dumps({'text': sys.argv[1]}))
 }
 
 
-# --- xAI speech-direction tagging --------------------------------------------
-# Every sentence sent to xAI TTS is first tagged by groxaxo/xai-sentence-tagger
-# so the voice carries emotion. Fails open: untagged text on any error.
-XAI_TAG_SH="${XAI_TAG_SH:-$HOME/.local/bin/xai_tag.sh}"
-
-_xai_tag() {
-    local t="$1"
-    if [ "${XAI_TAG:-1}" != "1" ] || [ ! -x "$XAI_TAG_SH" ]; then
-        printf '%s' "$t"; return 0
-    fi
-    "$XAI_TAG_SH" "$t" 2>/dev/null || printf '%s' "$t"
-}
-# --- end xAI speech-direction tagging ----------------------------------------
-
-
 # --- Google Gemini TTS (30 prebuilt voices) -----------------------------------
 # Provider contract: docs/GOOGLE_TTS_REFERENCE.md in groxaxo/xAI-Voice-Studio.
 # Direction is English square-bracket instruction, e.g. "[warmly]Hola.".
@@ -442,7 +423,7 @@ _archive_session_dir() {
 
 # _archive_audio <wav-or-audio-file> [role]
 _archive_audio() {
-    [ "${TALK_AUDIO_ARCHIVE:-1}" = "1" ] || return 0
+    [ "${TALK_AUDIO_ARCHIVE:-0}" = "1" ] || return 0
     local src="$1" role="${2:-spoken}"
     [ -f "$src" ] && [ -s "$src" ] || return 0
     command -v ffmpeg >/dev/null 2>&1 || return 0
@@ -457,138 +438,67 @@ _archive_audio() {
 }
 # --- end conversation audio archive ------------------------------------------
 
-speak_xai() {
-    local text="$1"
-    local lang="$2"
-    local voice="${XAI_TTS_VOICE:-eve}"
+# Validate the entire utterance before sending any part of it. A subshell
+# scopes the cleanup trap so failures cannot leave the reply text on disk.
+speak_xai() (
+    [ -n "$XAI_API_KEY" ] || { echo "tts.sh: XAI_API_KEY not set" >&2; return 1; }
+    local work tagger http_code
+    work=$(mktemp -d "${TMPDIR:-/tmp}/talk-tags.XXXXXX") || return 1
+    trap 'rm -rf "$work"' EXIT
+    tagger="${TTS_SENTENCE_TAGGER_PY:-$SCRIPT_DIR/xai_sentence_tagger.py}"
+    printf '%s' "$1" > "$work/source" || return 1
+    python3 "$tagger" --language "$2" --mode "${TTS_TAG_MODE:-auto}" --format json \
+        < "$work/source" > "$work/report" || return 1
+    python3 - "$SCRIPT_DIR" "$work" "$XAI_TTS_VOICE" "$2" <<'PY' || return 1
+import json
+from pathlib import Path
+import sys
 
-    if [ -z "$XAI_API_KEY" ]; then
-        echo "tts.sh: XAI_API_KEY not set" >&2
+sys.path.insert(0, sys.argv[1])
+from xai_sentence_tagger import sentence_spans, validate_tagged_sentence
+
+work = Path(sys.argv[2])
+source = (work / "source").read_bytes().decode("utf-8")
+report = json.loads((work / "report").read_text(encoding="utf-8"))
+spans = sentence_spans(source)
+rows = report.get("sentences", [])
+if (not spans or len(rows) != len(spans) or report["sentence_count"] != len(spans)
+        or report["tagged_sentence_count"] != len(spans) or report["untagged_sentence_indexes"] != []):
+    raise SystemExit("Incomplete xAI sentence coverage")
+parts = []
+cursor = 0
+for span, row in zip(spans, rows):
+    directed = row["tagged_text"]
+    errors, tags = validate_tagged_sentence(span.text, directed)
+    if (errors or not tags or row.get("tags") != tags
+            or row["index"] != span.index or row["original"] != span.text):
+        raise SystemExit("Invalid xAI sentence")
+    parts.extend((source[cursor:span.start], directed))
+    cursor = span.end
+parts.append(source[cursor:])
+text = "".join(parts)
+if text != report["tagged_text"]:
+    raise SystemExit("Inconsistent xAI sentence report")
+payload = {"text": text, "voice_id": sys.argv[3], "language": sys.argv[4],
+           "output_format": {"codec": "wav", "sample_rate": 48000}}
+(work / "request").write_text(json.dumps(payload), encoding="utf-8")
+print(f"[tts] xAI tagged_sentences={len(rows)}/{len(spans)}", file=sys.stderr)
+PY
+    http_code=$(curl -sS -m "${XAI_TTS_TIMEOUT_SECONDS:-${XAI_TTS_TIMEOUT:-180}}" \
+        -o "$work/audio.wav" -w '%{http_code}' "${XAI_TTS_URL:-https://api.x.ai/v1/tts}" \
+        -H "Authorization: Bearer $XAI_API_KEY" -H "Content-Type: application/json" \
+        --data-binary "@$work/request") || return 1
+    if [[ "$http_code" != 2?? || ! -s "$work/audio.wav" ]]; then
+        echo "tts.sh: xAI returned no usable audio (HTTP $http_code)" >&2
         return 1
     fi
-
-    echo "[tts] xAI lang=${lang} voice=${voice}" >&2
-
-    # TTS_NO_PLAY (barge-in mode) — use single-request path
-    if [ "${TTS_NO_PLAY:-0}" = "1" ]; then
-        _speak_xai_single "$text" "$lang" "$voice"
-        return $?
+    if [ "$TTS_NO_PLAY" = 1 ]; then
+        mv "$work/audio.wav" "$OUTPUT" || return 1
+        echo "$OUTPUT"
+    else
+        play_wav "$work/audio.wav"
     fi
-
-    # Split into sentence chunks on . ! ?
-    local chunks_json
-    chunks_json=$(split_sentences_json "$text")
-
-    local count
-    count=$(python3 -c "import json,sys; print(len(json.loads(sys.argv[1])))" "$chunks_json")
-
-    if [ "$count" -le 1 ]; then
-        _speak_xai_single "$text" "$lang" "$voice"
-        return $?
-    fi
-
-    echo "[tts] Chunking into $count sentences (parallel xAI)" >&2
-    _speak_xai_chunked "$chunks_json" "$count" "$lang" "$voice"
-}
-
-_speak_xai_single() {
-    local text="$1"
-    local lang="$2"
-    local voice="$3"
-
-    text="$(_xai_tag "$text")"
-
-    local input_json
-    input_json=$(printf '{"text":%s,"voice_id":"%s","language":"%s"}' \
-        "$(python3 -c "import json,sys; print(json.dumps(sys.argv[1]))" "$text")" \
-        "$voice" "$lang")
-
-    local http_code
-    http_code=$(curl -sS -m "${XAI_TTS_TIMEOUT:-180}" \
-        -o "$OUTPUT" \
-        -w '%{http_code}' \
-        "https://api.x.ai/v1/tts" \
-        -H "Authorization: Bearer $XAI_API_KEY" \
-        -H "Content-Type: application/json" \
-        -d "$input_json") || {
-        echo "tts.sh: xAI request failed (curl exit $?)" >&2
-        return 1
-    }
-
-    if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
-        echo "tts.sh: xAI HTTP $http_code" >&2
-        rm -f "$OUTPUT"
-        return 1
-    fi
-
-    [ -f "$OUTPUT" ] && [ -s "$OUTPUT" ] || { echo "tts.sh: xAI produced no audio" >&2; return 1; }
-    [ "$TTS_NO_PLAY" = "1" ] && { echo "$OUTPUT"; return 0; }
-    play_wav "$OUTPUT"
-    rm -f "$OUTPUT"
-}
-
-_speak_xai_chunked() {
-    local chunks_json="$1"
-    local count="$2"
-    local lang="$3"
-    local voice="$4"
-
-    local chunk_dir
-    chunk_dir=$(mktemp -d /tmp/opencode-tts-chunks.XXXXXX)
-
-    # Fire all chunk TTS requests in parallel
-    local i chunk_text wav_prefix
-    for ((i=0; i<count; i++)); do
-        chunk_text=$(python3 -c "import json,sys; print(json.loads(sys.argv[1])[$i])" "$chunks_json")
-        wav_prefix="${chunk_dir}/chunk_$(printf '%03d' $i)"
-        (
-            chunk_text="$(_xai_tag "$chunk_text")"
-            input_json=$(printf '{"text":%s,"voice_id":"%s","language":"%s"}' \
-                "$(python3 -c "import json,sys; print(json.dumps(sys.argv[1]))" "$chunk_text")" \
-                "$voice" "$lang")
-            if curl -sS -m 30 -o "${wav_prefix}.wav" \
-                "https://api.x.ai/v1/tts" \
-                -H "Authorization: Bearer $XAI_API_KEY" \
-                -H "Content-Type: application/json" \
-                -d "$input_json" 2>/dev/null && [ -f "${wav_prefix}.wav" ] && [ -s "${wav_prefix}.wav" ]; then
-                touch "${wav_prefix}.ready"
-            else
-                echo "[tts] xAI chunk $i failed" >&2
-                touch "${wav_prefix}.failed"
-            fi
-        ) &
-    done
-
-    # Play in order — starts faster vs single-path, may still wait for late chunks
-    for ((i=0; i<count; i++)); do
-        wav_prefix="${chunk_dir}/chunk_$(printf '%03d' $i)"
-        while [ ! -f "${wav_prefix}.ready" ] && [ ! -f "${wav_prefix}.failed" ]; do
-            sleep 0.05
-        done
-        if [ -f "${wav_prefix}.ready" ]; then
-            _ARCHIVE_SUPPRESS=1 play_wav "${wav_prefix}.wav"
-        fi
-    done
-
-    # Archive the whole utterance as one file rather than per sentence.
-    if [ "${TALK_AUDIO_ARCHIVE:-1}" = "1" ] && command -v ffmpeg >/dev/null 2>&1; then
-        local list joined
-        list="${chunk_dir}/concat.txt"
-        joined="${chunk_dir}/utterance.wav"
-        : > "$list"
-        for ((i=0; i<count; i++)); do
-            wav_prefix="${chunk_dir}/chunk_$(printf '%03d' $i)"
-            [ -f "${wav_prefix}.wav" ] && printf "file '%s'\\n" "${wav_prefix}.wav" >> "$list"
-        done
-        if [ -s "$list" ] && ffmpeg -nostdin -y -loglevel error -f concat -safe 0 \
-                -i "$list" -c copy "$joined" >/dev/null 2>&1; then
-            _archive_audio "$joined" spoken
-        fi
-    fi
-
-    rm -rf "$chunk_dir"
-    return 0
-}
+)
 
 speak_supertonic() {
     local text="$1"
@@ -1127,10 +1037,12 @@ print(json.dumps({'model': sys.argv[2], 'input': sys.argv[1],
 
 _speak_openai_single() {
     local text="$1" payload http_code
-    payload=$(_openai_payload "$text")
+    local auth=()
+    if [ -n "${OPENAI_TTS_KEY:-}" ]; then auth=(-H "Authorization: Bearer $OPENAI_TTS_KEY"); fi
+    payload=$(_openai_payload "$text") || return 1
     http_code=$(curl -sS -m 60 -o "$OUTPUT" -w '%{http_code}' \
         "${OPENAI_TTS_URL%/}/audio/speech" \
-        -H "Authorization: Bearer $OPENAI_TTS_KEY" \
+        "${auth[@]}" \
         -H "Content-Type: application/json" \
         -d "$payload") || { echo "tts.sh: OpenAI TTS request failed (curl exit $?)" >&2; return 1; }
     if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
@@ -1177,12 +1089,39 @@ _speak_openai_chunked() {
 }
 
 # --- Fallback policy ---------------------------------------------------------
-# xAI is the default. Local engines (qwen3-mlx, chatterbox, supertonic, qwen,
-# neutts, inflect, vibevoice) were removed from the default speak path — they
-# do not work on this setup. They remain selectable explicitly via
-# TTS_ENGINE=<name>; their internal chains are unchanged. macOS `say` is never
-# used as a fallback.
-engine="$(printf '%s' "${TTS_ENGINE}" | tr '[:upper:]' '[:lower:]')"
+engine="$(printf '%s' "$TTS_ENGINE" | tr '[:upper:]' '[:lower:]')"
+
+fallback_or_fail() {
+    if [ "${TTS_ALLOW_XAI_FALLBACK:-0}" = 1 ] && [ -n "$XAI_API_KEY" ]; then
+        echo "[tts] Using explicitly enabled xAI fallback" >&2
+        speak_xai "$TEXT" "$LANG"
+        exit $?
+    fi
+    echo "tts.sh: selected speech backends failed" >&2
+    exit 1
+}
+
+# The optional local Libra adapter accepts buffered WAV requests without auth.
+if [ "$engine" = libra ]; then
+    OPENAI_TTS_URL=http://127.0.0.1:18892/v1 OPENAI_TTS_KEY="" \
+        OPENAI_TTS_MODEL=Ekam/Libra-TTS OPENAI_TTS_VOICE="${LIBRA_TTS_VOICE:-nina}" \
+        OPENAI_TTS_FORMAT=wav _speak_openai_single "$TEXT"
+    exit $?
+fi
+
+# Keep xAI credentials out of delegated synthesis.
+if [[ "$engine" != xai && ( -n "${TTS_BACKEND_SH:-}" || "$engine" == inworld ) ]]; then
+    backend="${TTS_BACKEND_SH:-$SCRIPT_DIR/tts_backends.sh}"
+    if XAI_API_KEY= TTS_ALLOW_XAI_FALLBACK=0 TTS_ENGINE="$engine" bash "$backend" "$TEXT" "$LANG"; then
+        exit 0
+    else
+        status=$?
+    fi
+    # Only ordinary synthesis failure permits fallback. Preserve auth and usage errors.
+    [[ "$status" == 1 ]] || exit "$status"
+    fallback_or_fail
+fi
+
 case "$engine" in
     chatterbox-turbo-mlx|chatterbox-turbo|chatterbox-q8|lucia-mlx)
         if speak_chatterbox_turbo_mlx "$TEXT" "$LANG"; then exit 0; fi
@@ -1190,10 +1129,6 @@ case "$engine" in
         if speak_supertonic "$TEXT" "$LANG"; then exit 0; fi
         echo "[tts] Supertonic failed → trying NeuTTS (local)…" >&2
         if speak_neutts "$TEXT" "$LANG"; then exit 0; fi
-        echo "[tts] NeuTTS failed → xAI cloud (last resort)…" >&2
-        if speak_xai "$TEXT" "$LANG"; then exit 0; fi
-        echo "tts.sh: all TTS engines failed; no macOS say fallback is available" >&2
-        exit 1
         ;;
     qwen3-mlx|qwen-mlx|qwen3-tts-mlx)
         if speak_qwen3_mlx "$TEXT" "$LANG"; then exit 0; fi
@@ -1203,10 +1138,6 @@ case "$engine" in
         if speak_supertonic "$TEXT" "$LANG"; then exit 0; fi
         echo "[tts] Supertonic failed → trying NeuTTS (local)…" >&2
         if speak_neutts "$TEXT" "$LANG"; then exit 0; fi
-        echo "[tts] NeuTTS failed → xAI cloud (last resort)…" >&2
-        if speak_xai "$TEXT" "$LANG"; then exit 0; fi
-        echo "tts.sh: all TTS engines failed; no macOS say fallback is available" >&2
-        exit 1
         ;;
     vibevoice-mlx|vibe-mlx|vibevoice-local)
         if speak_vibevoice_mlx "$TEXT"; then exit 0; fi
@@ -1216,10 +1147,6 @@ case "$engine" in
         if speak_supertonic "$TEXT" "$LANG"; then exit 0; fi
         echo "[tts] Supertonic failed → trying NeuTTS (local)…" >&2
         if speak_neutts "$TEXT" "$LANG"; then exit 0; fi
-        echo "[tts] NeuTTS failed → xAI cloud (last resort)…" >&2
-        if speak_xai "$TEXT" "$LANG"; then exit 0; fi
-        echo "tts.sh: all TTS engines failed; no macOS say fallback is available" >&2
-        exit 1
         ;;
     qwen|qwen3|qwen3-tts|qwen-tts)
         if speak_qwen "$TEXT" "$LANG"; then exit 0; fi
@@ -1227,19 +1154,11 @@ case "$engine" in
         if speak_supertonic "$TEXT" "$LANG"; then exit 0; fi
         echo "[tts] Supertonic failed → trying NeuTTS (local)…" >&2
         if speak_neutts "$TEXT" "$LANG"; then exit 0; fi
-        echo "[tts] NeuTTS failed → xAI cloud (last resort)…" >&2
-        if speak_xai "$TEXT" "$LANG"; then exit 0; fi
-        echo "tts.sh: all TTS engines failed; no macOS say fallback is available" >&2
-        exit 1
         ;;
     supertonic|coreml-tts)
         if speak_supertonic "$TEXT" "$LANG"; then exit 0; fi
         echo "[tts] Supertonic failed → trying NeuTTS (local)…" >&2
         if speak_neutts "$TEXT" "$LANG"; then exit 0; fi
-        echo "[tts] NeuTTS failed → xAI cloud (last resort)…" >&2
-        if speak_xai "$TEXT" "$LANG"; then exit 0; fi
-        echo "tts.sh: all TTS engines failed; no macOS say fallback is available" >&2
-        exit 1
         ;;
     neutts|neuphonic)
         if speak_neutts "$TEXT" "$LANG"; then exit 0; fi
@@ -1247,10 +1166,6 @@ case "$engine" in
         if speak_inflect "$TEXT" "$LANG"; then exit 0; fi
         echo "[tts] Inflect-Nano failed → trying Supertonic (local)…" >&2
         if speak_supertonic "$TEXT" "$LANG"; then exit 0; fi
-        echo "[tts] Supertonic failed → xAI cloud (last resort)…" >&2
-        if speak_xai "$TEXT" "$LANG"; then exit 0; fi
-        echo "tts.sh: all TTS engines failed; no macOS say fallback is available" >&2
-        exit 1
         ;;
     inflect|inflect-nano)
         if speak_inflect "$TEXT" "$LANG"; then exit 0; fi
@@ -1258,16 +1173,10 @@ case "$engine" in
         if speak_neutts "$TEXT" "$LANG"; then exit 0; fi
         echo "[tts] NeuTTS failed → trying Supertonic (local)…" >&2
         if speak_supertonic "$TEXT" "$LANG"; then exit 0; fi
-        echo "[tts] Supertonic failed → xAI cloud (last resort)…" >&2
-        if speak_xai "$TEXT" "$LANG"; then exit 0; fi
-        echo "tts.sh: all TTS engines failed; no macOS say fallback is available" >&2
-        exit 1
         ;;
     xai)
-        # Default route: xAI only — no local fallback (local TTS removed).
-        if speak_xai "$TEXT" "$LANG"; then exit 0; fi
-        echo "tts.sh: xAI TTS failed; no local fallback available (removed), no macOS say fallback" >&2
-        exit 1
+        speak_xai "$TEXT" "$LANG"
+        exit $?
         ;;
     gemini|google|google-ai-studio)
         if speak_gemini "$TEXT" "$LANG"; then exit 0; fi
@@ -1282,8 +1191,6 @@ case "$engine" in
         if speak_supertonic "$TEXT" "$LANG"; then exit 0; fi
         echo "[tts] Supertonic failed → trying NeuTTS (local)…" >&2
         if speak_neutts "$TEXT" "$LANG"; then exit 0; fi
-        echo "tts.sh: all TTS engines failed; no macOS say fallback is available" >&2
-        exit 1
         ;;
     qwen-lazy|lazy)
         if speak_qwen_lazy "$TEXT" "$LANG"; then exit 0; fi
@@ -1291,13 +1198,11 @@ case "$engine" in
         if speak_supertonic "$TEXT" "$LANG"; then exit 0; fi
         echo "[tts] Supertonic failed → trying NeuTTS (local)…" >&2
         if speak_neutts "$TEXT" "$LANG"; then exit 0; fi
-        echo "[tts] NeuTTS failed → xAI cloud (last resort)…" >&2
-        if speak_xai "$TEXT" "$LANG"; then exit 0; fi
-        echo "tts.sh: all TTS engines failed; no macOS say fallback is available" >&2
-        exit 1
         ;;
     *)
-        echo "tts.sh: unknown TTS_ENGINE=${TTS_ENGINE}. Use: chatterbox-turbo-mlx, qwen3-mlx, vibevoice-mlx, supertonic, qwen, qwen-lazy, neutts, inflect, openai, xai, gemini." >&2
+        echo "tts.sh: unknown TTS_ENGINE=${TTS_ENGINE}. Use: chatterbox-turbo-mlx, qwen3-mlx, vibevoice-mlx, supertonic, qwen, qwen-lazy, neutts, inflect, inworld, openai, libra, xai, gemini." >&2
         exit 2
         ;;
 esac
+
+fallback_or_fail

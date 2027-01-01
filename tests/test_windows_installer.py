@@ -98,3 +98,10 @@ def test_release_build_embeds_the_branded_payload() -> None:
     assert "Compress-Archive" in build
     assert "voicemode-logo.ico" in build
     assert (ROOT / "windows" / "assets" / "voicemode-logo.svg").exists()
+
+
+def test_windows_cloud_requires_explicit_choice() -> None:
+    script = read(TALK)
+    assert 'if ($env:XAI_API_KEY)' not in script
+    assert '$TtsEngine -eq "xai"' in script
+    assert '$env:TTS_ALLOW_XAI_FALLBACK -eq "1"' in script

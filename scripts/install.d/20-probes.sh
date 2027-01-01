@@ -78,7 +78,7 @@ wait_for_probe() {
   until "$probe"; do
     if (( elapsed >= timeout )); then
       err "$label did not become ready within ${timeout}s"
-      [[ -f "$log" ]] && tail -n 40 "$log" >&2 || true
+      [[ -f "$log" ]] && err "Service log: $log"
       return 1
     fi
     sleep 3; elapsed=$((elapsed + 3))

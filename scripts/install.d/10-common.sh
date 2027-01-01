@@ -36,6 +36,7 @@ for skip, raw in zip(sys.argv[1::2], sys.argv[2::2]):
     if not 1 <= port <= 65535 or port in ports:
         raise SystemExit(f"Invalid or duplicate check-install port: {port}")
     ports.append(port)
+for port in ports:
     with socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -80,7 +81,7 @@ PY
 }
 
 HAS_NVIDIA=false
-if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then HAS_NVIDIA=true; fi
+if [[ "$ACCEL_CHOICE" == gpu ]] && command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then HAS_NVIDIA=true; fi
 IS_APPLE_SILICON=false
 if [[ "$PLATFORM" == macos && "$ARCH" == arm64 ]]; then IS_APPLE_SILICON=true; fi
 
@@ -88,8 +89,6 @@ ACCEL=cpu
 if [[ "$ACCEL_CHOICE" == gpu ]]; then
   if [[ "$PLATFORM" == linux && "$HAS_NVIDIA" == true ]]; then ACCEL=cuda
   else warn "CUDA is unavailable here; using CPU for Parakeet"; fi
-elif [[ "$ACCEL_CHOICE" == auto && "$PLATFORM" == linux && "$HAS_NVIDIA" == true && -t 0 && -t 1 ]]; then
-  ask_yn "Use NVIDIA CUDA for voice services?" n && ACCEL=cuda
 fi
 USE_GPU=false; ORT_BACKEND=cpu
 if [[ "$ACCEL" == cuda ]]; then USE_GPU=true; ORT_BACKEND=cuda; fi

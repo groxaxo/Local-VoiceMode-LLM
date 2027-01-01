@@ -59,6 +59,7 @@ Restart=always
 RestartSec=3
 Environment=ORT_DISABLE_TELEMETRY=1
 Environment=HOME=${HOME}
+Environment=PARAKEET_HOST=127.0.0.1
 Environment=PARAKEET_PORT=${PARAKEET_PORT}
 Environment=PARAKEET_USE_GPU=${USE_GPU}
 StandardOutput=append:${CONFIG_DIR}/parakeet-stt.log
