@@ -1,16 +1,17 @@
-<h1 align="center">Local VoiceMode LLM</h1>
+<h1 align="center">
+  <img src="img/banner.png" width="100%" alt="Local VoiceMode LLM">
+</h1>
 
 <p align="center">
-  <strong>Talk to your coding agent. Hear the reply in a local voice.</strong><br>
-  Speech recognition and synthesis run on your CPU by default, leaving GPU memory available for your model.
+  <strong>Give your coding agent ears and a voice. Keep the GPU for the big brain.</strong>
 </p>
 
 <p align="center">
-  <a href="#voice-studio">Voice studio</a> ·
+  <a href="#voice-studio">Try the studio</a> ·
   <a href="#installation-modes">Install</a> ·
-  <a href="#docker">Docker</a> ·
-  <a href="#supported-agents">Agents</a> ·
-  <a href="#documentation">Documentation</a>
+  <a href="#supported-agents">Connect an agent</a> ·
+  <a href="#runtime-architecture">Under the hood</a> ·
+  <a href="docs/troubleshooting.md">Troubleshooting</a>
 </p>
 
 <p align="center">
@@ -19,27 +20,64 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-e94918"></a>
 </p>
 
-[![Voice studio with Supertonic and Parakeet connected, showing the script editor and audio preview](img/voice-studio.jpg)](#voice-studio)
+Meet **Byte**, the little terminal in the headphones. Byte has been waiting for a sound check.
 
-Use your voice with Claude Code, OpenCode, OpenClaw, Hermes Agent, Codex or Ollama. Local speech works without an API key. Choose [macOS or Linux](#public-repository-macos-or-linux), [Windows](#windows-powershell) or [Docker](#docker).
+```text
+     .--------.      you > Mic check. One, two...
+   .' .------. '.
+  [| | o    o | |]  byte > Three, four!
+  [| |  \__/  | |]
+   ' '--------' '          Sorry. Autocomplete.
+      /______\
+```
+
+Ever explained a bug to a rubber duck and wished it could run the tests? Talk to Claude Code, OpenCode, OpenClaw, Hermes Agent, Codex or Ollama. **Local VoiceMode LLM** turns your speech into text for your agent and reads the reply back to you.
+
+Speech runs on your CPU by default. **No speech API key required.** Your agent uses whichever model you configured. For a [fully local conversation](#fully-privatelocal), run the language model on your machine too.
+
+| What would you like to do? | Start here |
+|---|---|
+| Hear the voice before installing anything | [Download the four-second WAV](https://raw.githubusercontent.com/groxaxo/Local-VoiceMode-LLM/main/frontend/assets/sample.wav) |
+| Make the computer talk to itself | [Voice studio](#voice-studio) · [Docker](#docker) |
+| Talk to a coding agent at your desk | [macOS or Linux](#public-repository-macos-or-linux) · [Windows](#windows-powershell) |
+| Bring your own voice or model | [Speech engines](#tts-choices) · [Apple Silicon](#optional-apple-silicon-mlx-stt) · [Configuration](#configuration) |
 
 ## Voice studio
 
-Generate a WAV with Supertonic, then check what Parakeet hears. The studio includes a [four-second sample](frontend/assets/sample.wav) you can play before starting either engine.
+**Your first experiment takes one sentence.** Give Supertonic a line to read, then ask Parakeet to write down what it heard. You can do the whole round trip without opening a microphone.
 
-From the cloned repository, start the studio and both speech services on CPU with Docker Compose.
+[![Voice studio showing the orange audio visualizer, script editor and voice controls](img/voice-studio.jpg)](img/voice-studio.jpg)
+
+With Git and Docker Compose installed, run these commands to start the studio and both speech engines on CPU.
 
 ```bash
+git clone https://github.com/groxaxo/Local-VoiceMode-LLM.git
+cd Local-VoiceMode-LLM
 docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d --build
 ```
 
-Open [localhost:7862](http://localhost:7862). The first run downloads the models.
+Open **[localhost:7862](http://localhost:7862)**. The first run downloads the models. While they warm up, press Play to hear the [built-in sample](frontend/assets/sample.wav).
 
-1. In **Text to speech**, choose a voice and language, adjust the speed, then click **Generate speech** or press **⌘ Enter** / **Ctrl Enter**.
-2. Play, seek or download the generated WAV. The orange visualizer follows playback.
-3. Switch to **Speech to text**, select **Use speech preview** and click **Transcribe**. You can also drop in a file or record from your microphone.
+1. **Give Byte a line.** In **Text to speech**, try `I fixed the bug. Now I have two.` Choose a voice and language, then click **Generate speech** or press <kbd>⌘</kbd> + <kbd>Enter</kbd> / <kbd>Ctrl</kbd> + <kbd>Enter</kbd>.
+2. **Listen back.** Play the result or download the WAV. Try another voice or slow it down for dramatic effect.
+3. **Check the punchline.** Switch to **Speech to text**, click **Use speech preview**, then **Transcribe**. Did Parakeet get the joke?
 
-The browser asks for microphone access only when you select **Record audio**. Use localhost or HTTPS for recording. Audio is sent to the configured transcription service when you click **Transcribe**.
+<details>
+<summary>🎮 Bonus round · Can your speech engine pass the geek test?</summary>
+
+Try these in **Text to speech**. Pick the matching language first, then send the preview to **Speech to text**. Compare the words and see what happens to the punctuation.
+
+| Language | Paste this into the script editor |
+|---|---|
+| English | Six sleepy sysadmins silently swapped seven switches. |
+| Spanish | ¿Quién dejó al pingüino programando en mi terminal? |
+| French | Mon chat a marché sur le clavier et corrigé trois bugs. |
+
+Extra credit if the cat opens a pull request.
+
+</details>
+
+You can also drop in a file or click **Record audio**. Recording requires microphone permission and localhost or HTTPS. Clicking **Transcribe** sends the selected audio to the configured transcription service.
 
 <details>
 <summary>Already running the speech services? Launch just the dashboard.</summary>
@@ -64,10 +102,10 @@ The dashboard defaults to Supertonic on port 8766 and Parakeet on port 5093. Set
 | Text-to-speech | Supertonic 3, public ONNX | `8766` | CPU by default |
 | Dashboard | FastAPI + static HTML | `7862` | CPU |
 
-CPU is the default even on NVIDIA hosts. Native CUDA requires `./setup.sh --gpu`.
+Even on NVIDIA hosts, speech starts on CPU. To enable native CUDA on Linux, run `./setup.sh --gpu`.
 For container inference, use [`Dockerfile.cpu`](Dockerfile.cpu) or explicitly select
-[`Dockerfile.gpu`](Dockerfile.gpu). Both provide `supertonic` and `parakeet` targets;
-see the [CPU/GPU Docker commands](docs/DOCKER.md#cpu-and-optional-gpu-inference).
+[`Dockerfile.gpu`](Dockerfile.gpu). Both provide `supertonic` and `parakeet` targets.
+See the [CPU/GPU Docker commands](docs/DOCKER.md#cpu-and-optional-gpu-inference).
 
 No API key is required for local speech. The built-in clients use local Supertonic by default, even when an xAI key is present. Choose a hosted engine explicitly or set `TTS_ALLOW_XAI_FALLBACK=1` with an xAI key to allow sending reply text to xAI after local synthesis fails. Custom endpoints and `TTS_SH` overrides control their own routing.
 
@@ -75,17 +113,15 @@ Audio archives are off by default. On Unix, set `TALK_AUDIO_ARCHIVE=1` before st
 
 ## Highlights
 
-- Real VAD-driven microphone turns—no simulated transcript or fake playback.
-- Local Parakeet transcription through an OpenAI-compatible endpoint.
-- Local Supertonic speech by default, with optional Qwen3-TTS, NeuTTS, Inflect, Inworld, OpenAI-compatible, xAI, and IndexTTS paths.
-- Automatic listen-after-speak, stop phrases, configurable silence detection, device selection, and optional barge-in.
-- Shared agent skill for Claude Code, OpenCode, OpenClaw, Hermes, and Codex.
-- Optional Ollama conversation loop and browser dashboard.
-- Optional AI Sentence Tagger / AI Voice Studio bridge for the verified 26-voice xAI and 30-voice Gemini catalogs.
-- Public native installation, authenticated private-fork installation, fully local operation, hosted hybrid operation, and hardened Docker deployment.
-- Deterministic local validation; GitHub Actions are not required as a release gate.
+- **Keep your hands on the keyboard.** Your agent speaks, plays a cue and listens for your next turn. Say `stop talk` to end the Unix loop.
+- **Tune the pauses.** Adjust silence detection, choose a microphone or experiment with [barge-in](#configuration) if you want to interrupt a long answer.
+- **Pick a voice.** Start with 10 Supertonic voices and 31 languages in the studio. Explore [other engines](#tts-choices) when you want a different sound.
+- **Keep your tools.** Use the [shared agent skill](skill/SKILL.md), the [Ollama integration](integrations/ollama/), or the speech services directly.
+- **Choose what leaves your machine.** [Local speech](#local-speech-services) is the default. [Hosted voices](#hybrid-or-non-private-provider-path) are optional.
 
 ## Installation modes
+
+For a conversation through your computer’s microphone and speakers, start with the native installer. Check the [requirements](docs/installation.md#requirements) first. If you already cloned the repo for the studio, run the setup command from that checkout.
 
 ### Public repository: macOS or Linux
 
@@ -96,13 +132,46 @@ chmod +x setup.sh
 ./setup.sh
 ```
 
-Non-interactive CPU installation:
+Prefer a non-interactive CPU install? Run this instead of the interactive setup.
 
 ```bash
 ./setup.sh --cpu
 ```
 
+### Windows PowerShell
+
+<details>
+<summary>First run on Windows? Install the prerequisites.</summary>
+
+```powershell
+winget install --id Git.Git
+winget install --id Python.Python.3.12
+winget install --id Microsoft.VCRedist.2015+.x64
+winget install --id Gyan.FFmpeg
+```
+
+Open a new PowerShell window after installing Python.
+
+</details>
+
+```powershell
+git clone https://github.com/groxaxo/Local-VoiceMode-LLM.git
+cd Local-VoiceMode-LLM
+.\setup.ps1
+```
+
+Prefer buttons? Open the graphical service manager.
+
+```powershell
+.\windows\VoiceModeManager.ps1
+```
+
+See [Windows setup](docs/windows.md).
+
 ### Private fork or internal mirror
+
+<details>
+<summary>Show GitHub CLI and SSH installation options</summary>
 
 GitHub CLI:
 
@@ -123,34 +192,11 @@ cd PRIVATE-VOICE-REPO
 
 Do not put GitHub tokens in clone URLs, scripts, Dockerfiles, image labels, or build arguments.
 
-### Windows PowerShell
-
-```powershell
-git clone https://github.com/groxaxo/Local-VoiceMode-LLM.git
-cd Local-VoiceMode-LLM
-.\setup.ps1
-```
-
-Recommended prerequisites:
-
-```powershell
-winget install --id Git.Git
-winget install --id Python.Python.3.12
-winget install --id Microsoft.VCRedist.2015+.x64
-winget install --id Gyan.FFmpeg
-```
-
-Graphical selector and service manager:
-
-```powershell
-.\windows\VoiceModeManager.ps1
-```
-
-See [Windows setup](docs/windows.md).
+</details>
 
 ## Docker
 
-The repository provides two separate targets so a normal dashboard build does not pull the large audio/VAD dependency stack.
+For the studio and both speech engines together, use the [studio quick start](#voice-studio). If you already have the engines running, you can start just the dashboard.
 
 ### Cross-platform dashboard
 
@@ -170,6 +216,9 @@ Parakeet   -> http://host.docker.internal:5093
 Override with `DOCKER_SUPERTONIC_URL` and `DOCKER_PARAKEET_URL`.
 
 ### Linux host-audio container
+
+<details>
+<summary>Connect Linux audio devices, check permissions and share model caches</summary>
 
 ```bash
 cp .env.example .env
@@ -202,6 +251,8 @@ The supplied Compose stack binds to loopback, runs non-root, drops capabilities,
 
 Private/public source builds, BuildKit SSH and token secrets, Linux audio, Pulse/PipeWire overrides, privacy modes, provider bridges, public exposure, and validation are covered in [Docker deployment](docs/DOCKER.md).
 
+</details>
+
 ## Private/local versus hybrid operation
 
 ### Fully private/local
@@ -232,7 +283,7 @@ Choose this mode when provider-specific voices or inference offload matter more 
 
 ## Quick verification
 
-After native setup:
+After native setup on macOS or Linux, check the services and available devices. The last command opens the microphone. Say a line after the cue and look for the transcript in your terminal.
 
 ```bash
 ~/.config/opencode/skills/talk/talk.sh status
@@ -240,23 +291,23 @@ After native setup:
 ~/.config/opencode/skills/talk/talk.sh listen
 ```
 
-One-way notification:
+Want the terminal to announce a passing build without listening for a reply?
 
 ```bash
 TALK_AUTO_LISTEN=0 \
 ~/.config/opencode/skills/talk/talk.sh speak \
-  'The build completed successfully.'
+  'All tests passed. You may now blink.'
 ```
 
 ## Conversation protocol
 
-Initial turn:
+On Unix, let the agent listen once to start the conversation. These examples assume `talk.sh` is on your PATH.
 
 ```bash
 transcript="$(talk.sh listen)"
 ```
 
-Subsequent turns:
+For each reply, `speak` handles the handoff back to the microphone.
 
 ```bash
 transcript="$(talk.sh speak 'Assistant reply')"
@@ -264,7 +315,8 @@ transcript="$(talk.sh speak 'Assistant reply')"
 
 With `TALK_AUTO_LISTEN=1`, `speak` synthesizes and plays the reply, emits the ready cue, records the next turn, transcribes it, and prints the next transcript to stdout. On Unix a spoken stop phrase returns `__TALK_STOP__`. Silence and failed captures are retried.
 
-Do not call `listen` again after `speak`; that opens a duplicate recording cycle.
+> [!TIP]
+> One pair of ears is plenty. Calling `listen` immediately after `speak` opens a second recording cycle.
 
 ## Supported agents
 
@@ -276,7 +328,7 @@ Do not call `listen` again after `speak`; that opens a duplicate recording cycle
 | Hermes Agent | `~/.hermes/skills/talk/` |
 | Codex | `~/.codex/skills/talk/` |
 
-The canonical agent contract is [`skill/SKILL.md`](skill/SKILL.md).
+After installing the skill for your agent, try asking **“Talk me through the last commit.”** The [Talk skill](skill/SKILL.md) describes the conversation loop and stop phrases.
 
 ## TTS choices
 
@@ -296,7 +348,41 @@ The canonical agent contract is [`skill/SKILL.md`](skill/SKILL.md).
 
 Exact Unix fallback order, credentials, and provider limits are in [Providers](docs/providers.md).
 
+## Optional Apple Silicon MLX STT
+
+ONNX CPU remains the default. Tested optional 8-bit GPU speech recognition:
+
+```bash
+./setup.sh --stt-backend=parakeet-mlx
+# Or choose Bark Pro:
+./setup.sh --stt-backend=bark-mlx
+```
+
+Both use the existing transcription API and accept the legacy Parakeet model
+alias. They measured 1.16 GiB peak active GPU allocations and about 1.55 GiB
+including sampled allocator cache on the M5 in the 4–300 second tests. See
+[installation, measured memory and native acceptance](docs/macos-mlx-stt.md).
+These options change transcription only. Supertonic continues to use public ONNX TTS.
+
+### Optional local Bark and Libra profile
+
+On Apple Silicon, select Bark during interactive setup or use `./setup.sh --stt-backend=bark-mlx`. Leave off `--cpu` when requesting Apple GPU transcription. Speech synthesis remains on Supertonic CPU unless you choose another engine.
+
+If a local Libra service is already running at `http://127.0.0.1:18892/v1/audio/speech`, try the following after setup.
+
+```bash
+STT_MODEL=bark-pro-mlx8 TTS_ENGINE=libra LIBRA_TTS_VOICE=nina \
+  ~/.config/opencode/skills/talk/talk.sh speak "Hello, how can I help?"
+```
+
+The optional client requests a buffered WAV from the local service. It sends no provider credentials and stops if the service is unavailable. The installer does not install Libra or start its server.
+
 ## Optional xAI speech
+
+Hosted xAI speech sends reply text to xAI. The Unix client checks the delivery instructions for each sentence before sending it.
+
+<details>
+<summary>How the sentence checks work</summary>
 
 Every xAI request made by the Unix runtime must prove that every segmented sentence has at least one valid xAI speech tag:
 
@@ -326,7 +412,12 @@ Output: <emphasis>Hello.</emphasis> <higher-pitch>Are you there?</higher-pitch>
 
 See [Mandatory xAI sentence tagging](docs/xai-sentence-tagging.md).
 
+</details>
+
 ## Verified xAI and Google voices
+
+<details>
+<summary>Explore the optional voice catalogs and set up the companion bridge</summary>
 
 The optional companion bridge reuses AI Sentence Tagger or AI Voice Studio instead of duplicating provider catalogs in shell code.
 
@@ -356,34 +447,23 @@ The bridge requests complete annotations and refuses audio unless every sentence
 
 See [AI provider bridge](integrations/ai-sentence-tagger/README.md).
 
+</details>
+
 ## Runtime architecture
 
+Three small jobs make a conversation. Silero spots the pause, Parakeet writes down your words, and Supertonic reads the answer. Your agent handles the thinking in the middle.
+
 ```text
-Microphone
-   │
-   ▼
-Silero VAD ──► PCM WAV ──► Parakeet STT :5093
-                                  │
-                                  ▼
-                         Agent / local LLM
-                                  │
-                                  ▼
-                   talk.sh / talk.ps1 orchestrator
-                         │                 │
-                         ▼                 ▼
-                service/tts.sh       optional TTS_SH bridge
-                safety wrapper              │
-                  │       │                  │
-                  ▼       ▼                  │
-          local/remote   tagged xAI          │
-            backends                          │
-                  └──────────────┬────────────┘
-                                 ▼
-                              playback
-                                 │
-                                 ▼
-                            next user turn
+   YOU                                      YOUR AGENT
+    |                                           |
+   mic --> Silero --> Parakeet --> text ------> |
+    |                                           |
+   ears <-- speakers <-- Supertonic <-- reply --+
+    |
+    +------ ready cue ------> your turn again
 ```
+
+The diagram shows the default native loop. You can swap in [another speech engine](#tts-choices) or route playback through the [optional provider bridge](integrations/ai-sentence-tagger/README.md).
 
 Detailed recorder coordinates, pre-warmed microphone behavior, barge-in, service boundaries, and platform differences are in [Architecture](docs/architecture.md).
 
@@ -391,7 +471,7 @@ Detailed recorder coordinates, pre-warmed microphone behavior, barge-in, service
 
 Scripts read the environment of the launching process. They do not automatically source `.env.example`.
 
-Important variables:
+Here are the knobs you can turn.
 
 | Variable | Purpose |
 |---|---|
@@ -413,6 +493,8 @@ Important variables:
 Start from [`.env.example`](.env.example).
 
 ## Validation
+
+Byte appreciates a green build. From the repository root, run the checks below.
 
 ```bash
 python -m pip install -r requirements-test.txt
@@ -447,7 +529,7 @@ Physical microphone, speaker, model downloads, service managers, and paid-provid
 
 - The default VAD/STT/TTS path stays local.
 - Hosted providers receive audio or reply text according to the selected route.
-- Barge-in is acoustic detection, not echo cancellation; prefer headphones when speakers bleed into the microphone.
+- Barge-in listens for interruptions. Use headphones to keep speaker audio from triggering it.
 - Windows and Unix orchestrators are separate implementations.
 - Strict direct-xAI and companion-bridge enforcement is wired into Unix/macOS paths.
 - Docker dashboard mode is cross-platform; direct container audio is Linux-only.
@@ -457,31 +539,11 @@ Physical microphone, speaker, model downloads, service managers, and paid-provid
 
 [MIT](LICENSE) covers the project code. Third-party models and dependencies retain their own licenses.
 
-## Optional Apple Silicon MLX STT
+---
 
-ONNX CPU remains the default. Tested optional 8-bit GPU speech recognition:
-
-```bash
-./setup.sh --stt-backend=parakeet-mlx
-# Or choose Bark Pro:
-./setup.sh --stt-backend=bark-mlx
-```
-
-Both use the existing transcription API and accept the legacy Parakeet model
-alias. They measured 1.16 GiB peak active GPU allocations and about 1.55 GiB
-including sampled allocator cache on the M5 in the 4–300 second tests. See
-[installation, measured memory and native acceptance](docs/macos-mlx-stt.md).
-These are STT options; Supertonic continues to use public ONNX TTS.
-
-### Optional local Bark and Libra profile
-
-On Apple Silicon, select Bark during interactive setup or use `./setup.sh --stt-backend=bark-mlx`. Leave off `--cpu` when requesting Apple GPU transcription. Speech synthesis remains on Supertonic CPU unless you choose another engine.
-
-If a local Libra service is already running at `http://127.0.0.1:18892/v1/audio/speech`, try the following after setup.
-
-```bash
-STT_MODEL=bark-pro-mlx8 TTS_ENGINE=libra LIBRA_TTS_VOICE=nina \
-  ~/.config/opencode/skills/talk/talk.sh speak "Hello, how can I help?"
-```
-
-The optional client requests a buffered WAV from the local service. It sends no provider credentials and stops if the service is unavailable. The installer does not install Libra or start its server.
+<p align="center">
+  <code>[o_o] &gt; still here?</code><br>
+  <a href="docs/troubleshooting.md">Fix a quiet mic</a> ·
+  <a href="https://github.com/groxaxo/Local-VoiceMode-LLM/issues">Report a bug</a> ·
+  <a href="#voice-studio">Back to the studio</a>
+</p>
