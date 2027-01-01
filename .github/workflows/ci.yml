@@ -29,6 +29,12 @@ jobs:
           python -m compileall -q service frontend benchmarks tests
           python -m py_compile integrations/ollama/ollama-voice
 
+      - name: Check studio JavaScript syntax
+        run: |
+          for script in frontend/assets/*.js; do
+            node --input-type=module --check < "$script"
+          done
+
       - name: Run regression and documentation tests
         run: python -m pytest -q
 

@@ -43,3 +43,6 @@ venv_*/
 
 # Ollama upstream clone (kept local; integration ships as a patch under integrations/ollama/)
 /ollama/
+
+# Built-in Supertonic studio preview
+!frontend/assets/sample.wav

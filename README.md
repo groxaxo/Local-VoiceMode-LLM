@@ -1,31 +1,68 @@
-<p align="center">
-  <img src="img/banner.png" alt="Local VoiceMode LLM — private, local voice for AI agents" width="100%">
-</p>
-
 <h1 align="center">Local VoiceMode LLM</h1>
 
 <p align="center">
-  <strong>Fast, local-first voice conversations for coding agents and local LLMs—without consuming the model's VRAM.</strong>
+  <strong>Talk to your coding agent. Hear the reply in a local voice.</strong><br>
+  Speech recognition and synthesis run on your CPU by default, leaving GPU memory available for your model.
 </p>
 
 <p align="center">
-  <img alt="macOS" src="https://img.shields.io/badge/macOS-supported-111827">
-  <img alt="Linux" src="https://img.shields.io/badge/Linux-supported-111827">
-  <img alt="Windows" src="https://img.shields.io/badge/Windows-supported-111827">
-  <img alt="Docker" src="https://img.shields.io/badge/Docker-dashboard%20%7C%20Linux%20audio-2563eb">
-  <img alt="License" src="https://img.shields.io/badge/license-MIT-2563eb">
+  <a href="#voice-studio">Voice studio</a> ·
+  <a href="#installation-modes">Install</a> ·
+  <a href="#docker">Docker</a> ·
+  <a href="#supported-agents">Agents</a> ·
+  <a href="#documentation">Documentation</a>
 </p>
 
-Local VoiceMode LLM is a cross-platform speech layer for Claude Code, OpenCode, OpenClaw, Hermes Agent, Codex, Ollama, and other local agents. Its default path keeps endpointing, transcription, and synthesis on the host.
+<p align="center">
+  <a href="https://github.com/groxaxo/Local-VoiceMode-LLM/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/groxaxo/Local-VoiceMode-LLM/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/groxaxo/Local-VoiceMode-LLM/actions/workflows/windows-release.yml"><img alt="Windows build" src="https://github.com/groxaxo/Local-VoiceMode-LLM/actions/workflows/windows-release.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-e94918"></a>
+</p>
+
+[![Voice studio with Supertonic and Parakeet connected, showing the script editor and audio preview](img/voice-studio.jpg)](#voice-studio)
+
+Use your voice with Claude Code, OpenCode, OpenClaw, Hermes Agent, Codex or Ollama. Local speech works without an API key. Choose [macOS or Linux](#public-repository-macos-or-linux), [Windows](#windows-powershell) or [Docker](#docker).
+
+## Voice studio
+
+Generate a WAV with Supertonic, then check what Parakeet hears. The studio includes a [four-second sample](frontend/assets/sample.wav) you can play before starting either engine.
+
+From the cloned repository, start the studio and both speech services on CPU with Docker Compose.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d --build
+```
+
+Open [localhost:7862](http://localhost:7862). The first run downloads the models.
+
+1. In **Text to speech**, choose a voice and language, adjust the speed, then click **Generate speech** or press **⌘ Enter** / **Ctrl Enter**.
+2. Play, seek or download the generated WAV. The orange visualizer follows playback.
+3. Switch to **Speech to text**, select **Use speech preview** and click **Transcribe**. You can also drop in a file or record from your microphone.
+
+The browser asks for microphone access only when you select **Record audio**. Use localhost or HTTPS for recording. Audio is sent to the configured transcription service when you click **Transcribe**.
+
+<details>
+<summary>Already running the speech services? Launch just the dashboard.</summary>
+
+Use Python 3.11 or later in a virtual environment.
+
+```bash
+python -m pip install -r frontend/requirements.txt
+python -m uvicorn frontend.server:app --host 127.0.0.1 --port 7862
+```
+
+The dashboard defaults to Supertonic on port 8766 and Parakeet on port 5093. Set `SUPERTONIC_URL` and `PARAKEET_URL` before starting the server to change the endpoints. See [Docker deployment](docs/DOCKER.md) for container networking and GPU options.
+
+</details>
+
+## Local speech services
 
 | Stage | Default backend | Port | Compute |
 |---|---|---:|---|
 | Voice activity detection | Silero VAD | — | CPU |
 | Speech-to-text | Parakeet TDT 0.6B v3, ONNX | `5093` | CPU by default |
-| Text-to-speech | Supertonic 3, public ONNX | `8766` | CPU or Apple Silicon |
+| Text-to-speech | Supertonic 3, public ONNX | `8766` | CPU by default |
 | Dashboard | FastAPI + static HTML | `7862` | CPU |
-
-Your accelerator remains available for Ollama, vLLM, SGLang, MLX, or another model server.
 
 CPU is the default even on NVIDIA hosts. Native CUDA requires `./setup.sh --gpu`.
 For container inference, use [`Dockerfile.cpu`](Dockerfile.cpu) or explicitly select
@@ -35,36 +72,6 @@ see the [CPU/GPU Docker commands](docs/DOCKER.md#cpu-and-optional-gpu-inference)
 No API key is required for local speech. The built-in clients use local Supertonic by default, even when an xAI key is present. Choose a hosted engine explicitly or set `TTS_ALLOW_XAI_FALLBACK=1` with an xAI key to allow sending reply text to xAI after local synthesis fails. Custom endpoints and `TTS_SH` overrides control their own routing.
 
 Audio archives are off by default. On Unix, set `TALK_AUDIO_ARCHIVE=1` before starting a conversation to keep local microphone and playback clips under `~/.talk-audio` with FFmpeg.
-
-## Optional xAI speech
-
-Every xAI request made by the Unix runtime must prove that every segmented sentence has at least one valid xAI speech tag:
-
-```json
-{
-  "sentence_count": 2,
-  "tagged_sentence_count": 2,
-  "untagged_sentence_indexes": []
-}
-```
-
-This is a hard pre-provider gate:
-
-1. Segment every sentence.
-2. Optionally use an OpenAI-compatible local model for contextual direction.
-3. Validate each returned row independently.
-4. Deterministically repair missing, malformed, unknown-tag, unbalanced, or source-rewriting rows.
-5. Verify explicit N/N proof.
-6. Only then construct the xAI request.
-
-The same rule protects direct `TTS_ENGINE=xai`, xAI reached after another backend fails, and the optional AI Sentence Tagger / AI Voice Studio bridge. If the proof is incomplete, xAI is not contacted.
-
-```text
-Input:  Hello. Are you there?
-Output: <emphasis>Hello.</emphasis> <higher-pitch>Are you there?</higher-pitch>
-```
-
-See [Mandatory xAI sentence tagging](docs/xai-sentence-tagging.md).
 
 ## Highlights
 
@@ -288,6 +295,36 @@ The canonical agent contract is [`skill/SKILL.md`](skill/SKILL.md).
 | AI Sentence Tagger / Voice Studio | local companion; xAI or Google synthesis | override `TTS_SH` |
 
 Exact Unix fallback order, credentials, and provider limits are in [Providers](docs/providers.md).
+
+## Optional xAI speech
+
+Every xAI request made by the Unix runtime must prove that every segmented sentence has at least one valid xAI speech tag:
+
+```json
+{
+  "sentence_count": 2,
+  "tagged_sentence_count": 2,
+  "untagged_sentence_indexes": []
+}
+```
+
+This is a hard pre-provider gate:
+
+1. Segment every sentence.
+2. Optionally use an OpenAI-compatible local model for contextual direction.
+3. Validate each returned row independently.
+4. Deterministically repair missing, malformed, unknown-tag, unbalanced, or source-rewriting rows.
+5. Verify explicit N/N proof.
+6. Only then construct the xAI request.
+
+The same rule protects direct `TTS_ENGINE=xai`, xAI reached after another backend fails, and the optional AI Sentence Tagger / AI Voice Studio bridge. If the proof is incomplete, xAI is not contacted.
+
+```text
+Input:  Hello. Are you there?
+Output: <emphasis>Hello.</emphasis> <higher-pitch>Are you there?</higher-pitch>
+```
+
+See [Mandatory xAI sentence tagging](docs/xai-sentence-tagging.md).
 
 ## Verified xAI and Google voices
 

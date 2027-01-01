@@ -1,5 +1,5 @@
 """
-Voice Service Frontend — FastAPI proxy server on :7860.
+Local VoiceMode studio — FastAPI proxy server on :7862.
 
 Routes:
   GET  /                      → index.html
@@ -13,13 +13,14 @@ Routes:
 
 import json
 import os
-import subprocess
+import shutil
 import asyncio
 from pathlib import Path
 from typing import Optional
 
 import httpx
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -44,7 +45,8 @@ DEFAULT_CONFIG = {
 }
 
 # ── App ───────────────────────────────────────────────────────────────────────
-app = FastAPI(title="Voice Service UI")
+app = FastAPI(title="Local VoiceMode studio")
+app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets"), name="assets")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -113,7 +115,7 @@ async def get_voices():
     voices = []
     if VOICES_DIR.exists():
         for f in sorted(VOICES_DIR.iterdir()):
-            if f.suffix == ".bin":
+            if f.suffix in {".bin", ".json"} and f.stem not in voices:
                 voices.append(f.stem)
     if not voices:
         voices = ["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"]
@@ -122,24 +124,36 @@ async def get_voices():
 
 @app.get("/api/status")
 async def get_status():
-    result = {"supertonic": False, "parakeet": False}
     async with httpx.AsyncClient(timeout=3.0) as client:
-        try:
-            r = await client.get(f"{SUPERTONIC_URL}/health")
-            result["supertonic"] = r.status_code == 200
-        except Exception:
-            pass
-        try:
-            r = await client.get(f"{PARAKEET_URL}/health")
-            result["parakeet"] = r.status_code < 500
-        except Exception:
-            # Parakeet may not have /health — try OPTIONS on the transcription endpoint
+        async def ready(url):
             try:
-                r = await client.options(f"{PARAKEET_URL}/v1/audio/transcriptions")
-                result["parakeet"] = True
-            except Exception:
-                pass
-    return result
+                response = await client.get(f"{url}/health")
+                if response.status_code != 200:
+                    return False
+                payload = response.json()
+                return isinstance(payload, dict) and payload.get("ready", True) is True
+            except (httpx.HTTPError, ValueError):
+                return False
+
+        tts, stt = await asyncio.gather(ready(SUPERTONIC_URL), ready(PARAKEET_URL))
+    return {"supertonic": tts, "parakeet": stt}
+
+
+@app.exception_handler(httpx.RequestError)
+async def backend_unavailable(request, exc):
+    name = "Supertonic" if request.url.path == "/api/tts" else "Parakeet"
+    return JSONResponse(status_code=502, content={
+        "detail": f"Can't reach {name}. Check that the service is running and try again."
+    })
+
+
+def upstream_error(response, service):
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    message = detail if isinstance(detail, str) else f"Request failed ({response.status_code})."
+    return HTTPException(status_code=response.status_code, detail=f"{service} — {message[:240]}")
 
 
 class TTSRequest(BaseModel):
@@ -156,29 +170,27 @@ class TTSRequest(BaseModel):
 async def proxy_tts(req: TTSRequest):
     payload = req.model_dump()
     payload["model"] = "supertonic"
+    # Check the upstream status before the browser receives a 200 audio header.
+    client = httpx.AsyncClient(timeout=60.0)
+    try:
+        request = client.build_request("POST", f"{SUPERTONIC_URL}/v1/audio/speech", json=payload)
+        response = await client.send(request, stream=True)
+        if response.status_code != 200:
+            await response.aread()
+            raise upstream_error(response, "Supertonic")
+    except Exception:
+        await client.aclose()
+        raise
 
     async def stream_audio():
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            async with client.stream(
-                "POST",
-                f"{SUPERTONIC_URL}/v1/audio/speech",
-                json=payload,
-                headers={"Content-Type": "application/json"},
-            ) as r:
-                if r.status_code != 200:
-                    body = await r.aread()
-                    raise HTTPException(status_code=r.status_code, detail=body.decode())
-                async for chunk in r.aiter_bytes(chunk_size=8192):
-                    yield chunk
+        try:
+            async for chunk in response.aiter_bytes(chunk_size=8192):
+                yield chunk
+        finally:
+            await response.aclose()
+            await client.aclose()
 
-    content_types = {
-        "wav": "audio/wav",
-        "mp3": "audio/mpeg",
-        "opus": "audio/opus",
-        "flac": "audio/flac",
-    }
-    ct = content_types.get(req.response_format, "audio/wav")
-    return StreamingResponse(stream_audio(), media_type=ct)
+    return StreamingResponse(stream_audio(), media_type=response.headers.get("content-type", "audio/wav"))
 
 
 @app.post("/api/stt")
@@ -194,44 +206,59 @@ async def proxy_stt(
             data={"model": model},
         )
     if r.status_code != 200:
-        raise HTTPException(status_code=r.status_code, detail=r.text)
+        raise upstream_error(r, "Parakeet")
     return r.json()
+
+
+def managed_services():
+    if not shutil.which("systemctl"):
+        return []
+    return [
+        name for name in ("opencode-parakeet-stt", "opencode-supertonic")
+        if (SYSTEMD_USER_DIR / f"{name}.service").is_file()
+    ]
 
 
 @app.get("/api/config")
 async def get_config():
-    cfg = read_config()
-    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    if not CONFIG_FILE.exists():
-        write_config(cfg)
-    return cfg
+    services = managed_services()
+    return {**read_config(), "can_restart": bool(services), "managed_services": services}
 
 
 @app.post("/api/config")
 async def post_config(body: dict):
     old = read_config()
-    new = {**old, **body}
-    write_config(new)
+    new = {**old, **{key: body[key] for key in DEFAULT_CONFIG if key in body}}
+    gpu = {
+        "use_gpu_supertonic": ("opencode-supertonic", "SUPERTONIC_ORT_BACKEND", "cuda", "cpu"),
+        "use_gpu_parakeet": ("opencode-parakeet-stt", "PARAKEET_USE_GPU", "true", "false"),
+    }
+    changes = [key for key in gpu if new[key] != old[key]]
+    if any(type(new[key]) is not bool for key in changes):
+        raise HTTPException(422, "GPU settings must be true or false.")
+    if any(gpu[key][0] not in managed_services() for key in changes):
+        raise HTTPException(409, "GPU controls require the corresponding Linux systemd user service.")
 
     restarted = []
     errors = []
+    for key in changes:
+        service, variable, enabled, disabled = gpu[key]
+        path = SYSTEMD_USER_DIR / f"{service}.service.d" / "gpu-override.conf"
+        previous = path.read_bytes() if path.exists() else None
+        write_systemd_override(service, variable, enabled if new[key] else disabled)
+        if await restart_service(service):
+            restarted.append(service)
+            continue
 
-    if new.get("use_gpu_supertonic") != old.get("use_gpu_supertonic"):
-        val = "true" if new["use_gpu_supertonic"] else "false"
-        write_systemd_override("opencode-supertonic", "USE_GPU", val)
-        ok = await restart_service("opencode-supertonic")
-        if ok:
-            restarted.append("opencode-supertonic")
+        # Never leave a failing GPU setting in place for the next boot.
+        if previous is None:
+            path.unlink(missing_ok=True)
         else:
-            errors.append("opencode-supertonic restart failed")
+            path.write_bytes(previous)
+        new[key] = old[key]
+        recovered = await restart_service(service)
+        detail = "previous settings restored" if recovered else "check the service log"
+        errors.append(f"{service} restart failed, {detail}")
 
-    if new.get("use_gpu_parakeet") != old.get("use_gpu_parakeet"):
-        val = "true" if new["use_gpu_parakeet"] else "false"
-        write_systemd_override("opencode-parakeet-stt", "PARAKEET_USE_GPU", val)
-        ok = await restart_service("opencode-parakeet-stt")
-        if ok:
-            restarted.append("opencode-parakeet-stt")
-        else:
-            errors.append("opencode-parakeet-stt restart failed")
-
-    return {"saved": True, "restarted": restarted, "errors": errors}
+    write_config(new)
+    return {"saved": not errors, "restarted": restarted, "errors": errors}

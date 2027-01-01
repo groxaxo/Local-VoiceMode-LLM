@@ -1,5 +1,5 @@
 #!/bin/bash
-# start.sh — Launch the Voice Service Dashboard on :7860
+# start.sh — Launch the Voice Service Dashboard on :7862
 set -e
 
 VENV="$HOME/.config/opencode/tts-venv"
